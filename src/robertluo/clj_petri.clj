@@ -7,6 +7,7 @@
   (:require
    [clojure.string :as str]
    [robertluo.clj-petri.action :as action]
+   [robertluo.clj-petri.event :as event]
    [robertluo.clj-petri.schema :as schema])
   (:import
    [java.time Duration]
@@ -15,6 +16,9 @@
    [org.libpetri.core Arc$In Arc$Inhibitor Arc$Out Arc$Read Arc$Reset
     EnvironmentPlace PetriNet PetriNet$Builder Place Timing Token Transition
     Transition$Builder TransitionAction]
+   [org.libpetri.event EventStore]
+   [org.libpetri.export DotExporter ExportConfig ExportConfig$ClusterSource]
+   [org.libpetri.export.graph RankDir]
    [org.libpetri.runtime ActionFailureHandler BitmapNetExecutor Marking
     SnapshotResult TerminationReason]))
 
@@ -158,18 +162,22 @@
         marking))
 
 (defrecord Execution [compiled ^BitmapNetExecutor executor env-places errors
-                      ^CompletableFuture result]
+                      events ^CompletableFuture result]
   clojure.lang.IDeref
   (deref [_] (deref result))
   clojure.lang.IBlockingDeref
   (deref [_ timeout-ms timeout-val] (deref result timeout-ms timeout-val)))
 
-(defn- result-map [{:keys [compiled ^BitmapNetExecutor executor errors]} ^Marking marking]
+(defn- result-map [{:keys [compiled ^BitmapNetExecutor executor errors events]} ^Marking marking]
   (let [reason (.terminationReason executor)]
-    {:marking   (marking->data (by-name (:places compiled)) (.snapshot marking))
-     :reason    (->reason reason)
-     :complete? (.isComplete reason)
-     :errors    @errors}))
+    (cond-> {:marking   (marking->data (by-name (:places compiled)) (.snapshot marking))
+             :reason    (->reason reason)
+             :complete? (.isComplete reason)
+             :errors    @errors}
+      events (assoc :events (events)))))
+
+(defn- event-converter [compiled]
+  (partial event/->data (by-name (:places compiled)) (by-name (:transitions compiled))))
 
 (defn start
   "Starts running a compiled net (see `compile-net`) from `marking`, a map of
@@ -184,11 +192,21 @@
                   marking is partial
    - `:errors`    `[{:transition k :error throwable}]` for failed actions,
                   whose consumed tokens are lost
+   - `:events`    with `:events? true`, every event as data (see
+                  `robertluo.clj-petri.event`)
+
+  Options:
+   - `:events?`  keep the run's events for the result
+   - `:on-event` `(fn [event])` called with each event as it happens, on
+                 libpetri's orchestrator thread: keep it fast
 
   A net with environment places (`:environment true`) keeps running, waiting
   for `inject!`, until `drain!` or `close!`."
-  [compiled marking]
+  ([compiled marking] (start compiled marking {}))
+  ([compiled marking {:keys [events? on-event]}]
   (let [errors     (atom [])
+        ->event    (event-converter compiled)
+        store      (event/store ->event events? on-event)
         tnames     (by-name (:transitions compiled))
         env-places (into {}
                          (keep (fn [[k {:keys [environment]}]]
@@ -202,14 +220,17 @@
                           (onActionFailed [_ t cause]
                             (swap! errors conj {:transition (tnames (.name t))
                                                 :error      cause}))))
+                       (cond-> store (.eventStore store))
                        (.build))
         result     (CompletableFuture.)
-        execution  (->Execution compiled executor env-places errors result)]
+        execution  (->Execution compiled executor env-places errors
+                                (when events? #(event/events ->event store))
+                                result)]
     (Thread/startVirtualThread
      (fn []
        (try (.complete result (result-map execution (.run executor)))
             (catch Throwable e (.completeExceptionally result e)))))
-    execution))
+    execution)))
 
 (defn inject!
   "Puts `value` into environment place `k` of a running `execution`. Returns a
@@ -247,7 +268,7 @@
   "Runs a compiled net from `marking` and blocks for the result map described
   in `start`.
 
-  Options:
+  Options: those of `start`, plus
    - `:timeout` milliseconds to wait. On expiry the execution is stopped
      without waiting for in-flight actions, and the partial result is returned
      with `:timed-out? true`.
@@ -255,8 +276,8 @@
   Without a timeout, a net with environment places blocks until another
   thread calls `drain!` or `close!`; use `start` for those."
   ([compiled marking] (run compiled marking {}))
-  ([compiled marking {:keys [timeout]}]
-   (let [execution (start compiled marking)]
+  ([compiled marking {:keys [timeout] :as opts}]
+   (let [execution (start compiled marking opts)]
      (if-not timeout
        @execution
        (let [result (deref execution timeout ::timeout)]
@@ -264,3 +285,34 @@
            result
            (do (.terminateNow ^BitmapNetExecutor (:executor execution))
                (assoc @execution :timed-out? true))))))))
+
+;;; Export
+
+(defn dot
+  "Graphviz DOT source for a compiled net.
+
+  Options:
+   - `:direction`  `:top-bottom` (default), `:bottom-top`, `:left-right` or
+                   `:right-left`
+   - `:types?`     show place token types (default false: they are all Object)
+   - `:intervals?` show timing intervals (default true)
+   - `:priority?`  show priorities (default true)
+   - `:clusters`   group subnet members: `:auto` (default), `:metadata`,
+                   `:prefix` or `:none`
+
+  Environment places (`:environment true`) are drawn as such."
+  ([compiled] (dot compiled {}))
+  ([compiled {:keys [direction types? intervals? priority? clusters]
+              :or   {direction :top-bottom intervals? true priority? true clusters :auto}}]
+   (let [env (into #{}
+                   (keep (fn [[k {:keys [environment]}]] (when environment (->name k))))
+                   (get-in compiled [:data :places]))]
+     (DotExporter/export
+      ^PetriNet (:net compiled)
+      (ExportConfig. ({:top-bottom RankDir/TB :bottom-top RankDir/BT
+                       :left-right RankDir/LR :right-left RankDir/RL} direction)
+                     (boolean types?)
+                     (boolean intervals?)
+                     (boolean priority?)
+                     env
+                     (ExportConfig$ClusterSource/valueOf (str/upper-case (name clusters))))))))

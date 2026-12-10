@@ -92,6 +92,15 @@ malli schema only checks shape and place references.
 - Closing an idle net reports `:quiescent`, not `:closed`: nothing was cut
   short (libpetri EXEC-041).
 
+## Observing
+
+- `:events? true` adds `:events` to the run result; `:on-event f` streams
+  them as they happen, on the orchestrator thread. Each event is a map with a
+  kebab-case `:type` and fields, with place and transition names as keywords
+  and tokens as values.
+- `(dot compiled opts)` returns Graphviz DOT source; rendering is left to the
+  caller.
+
 ## Milestones
 
 | # | Scope | libpetri APIs |
