@@ -1,12 +1,9 @@
 (ns robertluo.clj-petri.schema
   "Malli schema for net data: the plain-map description of a Petri net that
-  `robertluo.clj-petri/compile-net` turns into a libpetri `PetriNet`."
+  `robertluo.clj-petri/compile-net` checks and compiles."
   (:require
    [malli.core :as m]
-   [malli.error :as me])
-  (:import
-   [java.time Duration]
-   [org.libpetri.core TransitionAction]))
+   [malli.error :as me]))
 
 ;;; Place references inside arcs
 
@@ -43,13 +40,13 @@
 (defn- refs-declared? [net]
   ;; Runs alongside the shape check; malformed data is reported by that check.
   (try (empty? (undeclared-places net))
-       (catch Exception _ true)))
+       (catch #?(:clj Exception :cljs :default) _ true)))
 
 ;;; Schema
 
 (defn- malli-schema? [x]
   (try (m/schema x) true
-       (catch Exception _ false)))
+       (catch #?(:clj Exception :cljs :default) _ false)))
 
 (def ^:private tag-dispatch
   (fn [x] (cond (keyword? x) x
@@ -59,10 +56,11 @@
   {::place-ref :keyword
 
    ::duration
-   [:or {:description "milliseconds or a java.time.Duration"}
-    nat-int?
-    [:fn {:error/message "should be milliseconds or a java.time.Duration"}
-     #(instance? Duration %)]]
+   #?(:clj  [:or {:description "milliseconds or a java.time.Duration"}
+             nat-int?
+             [:fn {:error/message "should be milliseconds or a java.time.Duration"}
+              #(instance? java.time.Duration %)]]
+      :cljs [:and {:description "milliseconds"} nat-int?])
 
    ::place
    [:map {:closed true}
@@ -105,8 +103,7 @@
     [:timing {:optional true} ::timing]
     [:priority {:optional true} :int]
     [:action {:optional true}
-     [:fn {:error/message "should be a function or an org.libpetri.core.TransitionAction"}
-      #(or (fn? %) (instance? TransitionAction %))]]
+     [:fn {:error/message "should be a function"} fn?]]
     [:doc {:optional true} :string]]
 
    ::net

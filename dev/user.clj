@@ -26,7 +26,7 @@
               :transitions {:echo {:in [:req] :out :resp
                                    :action (fn [{:keys [req]}] {:resp req})}}}))
   (def execution (petri/start echo {}))
-  @(petri/inject! execution :req "hello")
+  (clojure.core.async/<!! (petri/inject! execution :req "hello"))
   (petri/snapshot execution)
   (petri/drain! execution)
   @execution)

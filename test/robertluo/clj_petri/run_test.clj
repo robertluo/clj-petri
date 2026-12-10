@@ -1,5 +1,6 @@
 (ns robertluo.clj-petri.run-test
   (:require
+   [clojure.core.async :as a]
    [clojure.test :refer [deftest is testing]]
    [robertluo.clj-petri :as sut])
   (:import
@@ -97,10 +98,28 @@
            (split-errors (fn [_] {:elsewhere 1})))))
 
 (deftest output-transition-needs-action-test
-  (testing "libpetri rejects a transition with outputs and no action (CORE-043)"
-    (is (thrown? Exception
+  (testing "a transition with outputs needs an action to produce them"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Transition :pay declares outputs but has no action"
           (sut/start (sut/compile-net (update-in order-flow [:transitions :pay] dissoc :action))
                      {})))))
+
+(deftest action-timeout-test
+  (let [net (fn [action]
+              {:name   :timeouts
+               :places {:in {} :ok {} :late {} :flag {}}
+               :transitions
+               {:t {:in     [[:exactly 2 :in]]
+                    :out    [:xor :ok [:timeout 50 [:and :flag [:forward :in :late]]]]
+                    :action action}}})
+        slow (fn [_] (async (fn [] (Thread/sleep 300) {:ok :done})))]
+    (testing "an action that finishes in time deposits its outputs"
+      (is (= {:ok [:done]}
+             (:marking (sut/run (sut/compile-net (net (fn [_] (async (fn [] {:ok :done})))))
+                                {:in [1 2]})))))
+    (testing "a late action is abandoned: the timeout branch gets a token and the forwarded inputs"
+      (let [{:keys [marking events]} (sut/run (sut/compile-net (net slow)) {:in [1 2]} {:events? true})]
+        (is (= {:flag [nil] :late [1 2]} marking))
+        (is (some #(= :action-timed-out (:type %)) events))))))
 
 (def echo
   {:name   :echo
@@ -112,8 +131,8 @@
   (let [compiled  (sut/compile-net echo)
         execution (sut/start compiled {})]
     (testing "injecting into environment places"
-      (is (true? @(sut/inject! execution :req "a")))
-      (is (true? @(sut/inject! execution :req "b"))))
+      (is (true? (a/<!! (sut/inject! execution :req "a"))))
+      (is (true? (a/<!! (sut/inject! execution :req "b")))))
     (testing "injections are checked"
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Not an environment place"
             (sut/inject! execution :resp "x")))
@@ -124,17 +143,17 @@
       (is (= {:marking {:resp ["hi a" "hi b"]} :reason :quiescent :complete? true :errors []}
              (deref execution 2000 ::timeout))))
     (testing "a drained execution refuses injections"
-      (is (false? @(sut/inject! execution :req "c"))))))
+      (is (false? (a/<!! (sut/inject! execution :req "c")))))))
 
 (deftest snapshot-test
   (let [execution (sut/start (sut/compile-net echo) {})]
-    @(sut/inject! execution :req "a")
+    (a/<!! (sut/inject! execution :req "a"))
     (is (= {:resp ["hi a"]}
            (loop [n 0]
              (let [{:keys [marking]} (sut/snapshot execution)]
                (if (or (seq marking) (= n 50)) marking (do (Thread/sleep 10) (recur (inc n))))))))
-    ;; Closing an idle net truncates nothing, so libpetri reports it as
-    ;; quiescent rather than closed (EXEC-041).
+    ;; Closing an idle net truncates nothing, so the run is quiescent
+    ;; rather than closed, as in libpetri (EXEC-041).
     (sut/close! execution)
     (is (= {:marking {:resp ["hi a"]} :reason :quiescent :complete? true :errors []}
            (deref execution 2000 ::timeout)))))

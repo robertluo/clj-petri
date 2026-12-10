@@ -159,3 +159,36 @@ doclet, ClojureScript.
 | First release | M1 + M2 |
 | Validation | malli |
 | Composition | Data transformations, not libpetri's subnet objects |
+
+## Pure Clojure engine (branch `pure-clojure`)
+
+clj-petri stops wrapping libpetri and becomes its own engine, written in
+`.cljc` for Clojure and ClojureScript. libpetri's specification stays the
+reference for the semantics, distilled in
+[libpetri-runtime-semantics.md](libpetri-runtime-semantics.md) and
+[libpetri-analysis-semantics.md](libpetri-analysis-semantics.md), and
+libpetri itself becomes a test-only oracle (the `:oracle` alias, JDK 25):
+differential tests run the same nets through both and compare.
+
+Graph algorithms come from `io.github.robertluo/digraph`, shared with
+`robertluo/state-graph`.
+
+| # | Scope | Status |
+|---|---|---|
+| **M6 Runtime** | Net compilation with libpetri's structural rules; a pure executor (`engine`) driven on core.async (`runtime`); actions answering values, channels, `CompletionStage` or `js/Promise`; events as data; own DOT export; compose as `.cljc` | done |
+| **M7 Untimed analysis** | Reachability graph, liveness and property verification on token counts; environment modes; coverability for unbounded nets | |
+| **M8 Timed analysis** | State class graph (DBM firing domains) for timed liveness | |
+
+Differences from the libpetri wrapper:
+
+- Actions are Clojure functions only; `org.libpetri.core.TransitionAction`
+  objects are gone.
+- `inject!` returns a core.async promise channel of true/false instead of a
+  `CompletableFuture`.
+- Action outputs must match one branch of the output spec, and may only
+  name output places, as libpetri validates them (IO-015).
+- `compile-net` reports structural errors as data (`[{:transition
+  :error}]`), not libpetri exceptions.
+- Transitions are ordered by name for tie-breaks, since a map keeps no
+  declaration order.
+- `dot` options: `:direction`, `:intervals?`, `:priority?`, `:clusters?`.
