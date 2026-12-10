@@ -1,0 +1,22 @@
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+
+# direnv
+.direnv
+
+# pre-commit
+.pre-commit-config.yaml
+
+# Clojure
+.cpcache
+target
+.nrepl-port
+.clj-kondo/.cache
+.lsp/.cache
+.calva/output-window
+
+# Editor / tooling scratch
+.null-ls_*
+.remember
