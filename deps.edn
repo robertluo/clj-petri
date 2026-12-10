@@ -1,6 +1,7 @@
 {:paths ["src"]
  :deps  {org.clojure/clojure {:mvn/version "1.12.8"}
-         org.libpetri/libpetri {:mvn/version "12.0.0"}}
+         org.libpetri/libpetri {:mvn/version "12.0.0"}
+         metosin/malli         {:mvn/version "0.20.4"}}
  :aliases
  {:dev   {:extra-paths ["dev" "test"]}
   :test  {:extra-paths ["test"]

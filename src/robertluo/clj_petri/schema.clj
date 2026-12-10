@@ -1,0 +1,136 @@
+(ns robertluo.clj-petri.schema
+  "Malli schema for net data: the plain-map description of a Petri net that
+  `robertluo.clj-petri/compile-net` turns into a libpetri `PetriNet`."
+  (:require
+   [malli.core :as m]
+   [malli.error :as me])
+  (:import
+   [java.time Duration]
+   [org.libpetri.core TransitionAction]))
+
+;;; Place references inside arcs
+
+(defn in-arc-place
+  "The place keyword an input arc refers to."
+  [arc]
+  (if (keyword? arc) arc (peek arc)))
+
+(defn out-places
+  "All place keywords an output spec refers to."
+  [spec]
+  (if (keyword? spec)
+    [spec]
+    (let [[tag & args] spec]
+      (case tag
+        (:and :xor) (mapcat out-places args)
+        :timeout    (out-places (second args))
+        :forward    args))))
+
+(defn- transition-places [{:keys [in out read inhibit reset]}]
+  (concat (map in-arc-place in)
+          (when out (out-places out))
+          read inhibit reset))
+
+(defn undeclared-places
+  "Place keywords used by transitions or terminals but missing from `:places`,
+  in first-use order."
+  [{:keys [places transitions terminals]}]
+  (->> (concat (mapcat transition-places (vals transitions)) terminals)
+       (remove #(contains? places %))
+       distinct
+       vec))
+
+(defn- refs-declared? [net]
+  ;; Runs alongside the shape check; malformed data is reported by that check.
+  (try (empty? (undeclared-places net))
+       (catch Exception _ true)))
+
+;;; Schema
+
+(defn- malli-schema? [x]
+  (try (m/schema x) true
+       (catch Exception _ false)))
+
+(def ^:private tag-dispatch
+  (fn [x] (cond (keyword? x) x
+                (vector? x)  (first x))))
+
+(def registry
+  {::place-ref :keyword
+
+   ::duration
+   [:or {:description "milliseconds or a java.time.Duration"}
+    nat-int?
+    [:fn {:error/message "should be milliseconds or a java.time.Duration"}
+     #(instance? Duration %)]]
+
+   ::place
+   [:map {:closed true}
+    [:schema {:optional true}
+     [:fn {:error/message "should be a valid malli schema"} malli-schema?]]
+    [:doc {:optional true} :string]]
+
+   ::in-arc
+   [:or
+    ::place-ref
+    [:tuple [:= :exactly] pos-int? ::place-ref]
+    [:tuple [:= :at-least] pos-int? ::place-ref]
+    [:tuple [:= :all] ::place-ref]]
+
+   ::out
+   [:multi {:dispatch #(if (keyword? %) ::place (first %))}
+    [::place ::place-ref]
+    [:and [:cat [:= :and] [:+ [:schema [:ref ::out]]]]]
+    [:xor [:cat [:= :xor] [:+ [:schema [:ref ::out]]]]]
+    [:timeout [:tuple [:= :timeout] ::duration [:ref ::out]]]
+    [:forward [:tuple [:= :forward] ::place-ref ::place-ref]]]
+
+   ::timing
+   [:multi {:dispatch tag-dispatch}
+    [:immediate [:= :immediate]]
+    [:unconstrained [:= :unconstrained]]
+    [:delayed [:tuple [:= :delayed] ::duration]]
+    [:deadline [:tuple [:= :deadline] ::duration]]
+    [:exact [:tuple [:= :exact] ::duration]]
+    [:window [:tuple [:= :window] ::duration ::duration]]]
+
+   ::transition
+   [:map {:closed true}
+    [:in {:optional true} [:vector ::in-arc]]
+    [:out {:optional true} ::out]
+    [:read {:optional true} [:vector ::place-ref]]
+    [:inhibit {:optional true} [:vector ::place-ref]]
+    [:reset {:optional true} [:vector ::place-ref]]
+    [:timing {:optional true} ::timing]
+    [:priority {:optional true} :int]
+    [:action {:optional true}
+     [:fn {:error/message "should be an org.libpetri.core.TransitionAction"}
+      #(instance? TransitionAction %)]]
+    [:doc {:optional true} :string]]
+
+   ::net
+   [:and
+    [:map {:closed true}
+     [:name [:or :keyword :string]]
+     [:places [:map-of ::place-ref ::place]]
+     [:transitions {:optional true} [:map-of :keyword ::transition]]
+     [:terminals {:optional true} [:vector ::place-ref]]]
+    [:fn {:error/fn (fn [{:keys [value]} _]
+                      (str "undeclared places: " (undeclared-places value)))}
+     refs-declared?]]})
+
+(def Net
+  "Schema of net data."
+  (m/schema [:schema {:registry registry} ::net]))
+
+(def ^:private explainer (m/explainer Net))
+
+(defn explain
+  "Returns nil when `net` is valid net data, otherwise a malli explanation."
+  [net]
+  (explainer net))
+
+(defn humanize
+  "Human-readable form of an explanation returned by `explain`."
+  [explanation]
+  (me/humanize explanation))

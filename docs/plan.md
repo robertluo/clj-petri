@@ -58,7 +58,12 @@ only translates between Clojure and Java.
 | `:read` / `:inhibit` / `:reset` | Read, inhibitor and reset arcs | `Arc$Read/Inhibitor/Reset` |
 | `:timing` | `:immediate`, `[:delayed ms]`, `[:deadline ms]`, `[:window a b]`, `[:exact ms]`, `:unconstrained` | `Timing` |
 | `:priority` | Integer | `Transition$Builder.priority` |
-| `:action` | `(fn [inputs] outputs)` | `TransitionAction` |
+| `:action` | `(fn [inputs] outputs)` (M2); until then an `org.libpetri.core.TransitionAction` | `TransitionAction` |
+
+libpetri also checks output specs when it builds a transition: for example,
+`:forward` is only allowed inside a `:timeout`, and a `:timeout` cannot contain
+an `:xor`. Those errors come straight from libpetri (codes like `IO-013`); the
+malli schema only checks shape and place references.
 
 ## Milestones
 
