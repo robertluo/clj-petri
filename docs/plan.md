@@ -2,22 +2,28 @@
 
 ## Purpose
 
-Let Clojure users describe Coloured Time Petri Nets as plain data, run them
-with ordinary Clojure functions as transition actions, and get Clojure data
-back. [libpetri](https://github.com/debe/libpetri) stays the engine; clj-petri
-only translates between Clojure and Java.
+Let Clojure and ClojureScript users describe Coloured Time Petri Nets as
+plain data, run them with ordinary functions as transition actions, get data
+back, and analyse them. M1-M5 built this as a wrapper over
+[libpetri](https://github.com/debe/libpetri); from M6 on clj-petri is its own
+engine, following libpetri's specification and tested against libpetri
+itself. See *Pure Clojure engine* below; where the sections in between still
+describe the wrapper, that section wins.
 
 ## Design principles
 
-1. **Data first.** A net is a map; places and transitions are keywords. One
-   function compiles the map into a `org.libpetri.core.PetriNet`.
+1. **Data first.** A net is a map; places and transitions are keywords.
+   Compiling it checks it and normalises it into data.
 2. **Functions as actions.** An action is `(fn [inputs] outputs)`: `inputs`
    maps input place → value (a vector when the arc takes several tokens),
-   `outputs` maps output place → value or values. Returning a
-   `CompletableFuture` makes the action async.
-3. **Data out.** Markings come back as `{place [values…]}`, events as maps.
-4. **Thin, with an escape hatch.** The underlying Java objects are always
-   reachable; no engine logic is reimplemented.
+   `outputs` maps output place → value or values. Answering a channel, a
+   `CompletionStage` or a `js/Promise` makes the action async.
+3. **Data out.** Markings come back as `{place [values…]}`, events and
+   analysis results as maps.
+4. **libpetri's semantics, our own engine.** The behaviour is libpetri's
+   specification; the code is not a port. Differential tests hold the two
+   to the same answers, and where libpetri is wrong we say so and differ.
+5. **Both hosts.** Everything but JVM-only tests is `.cljc`.
 
 ## Net data
 

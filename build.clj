@@ -10,7 +10,7 @@
 (def basis (delay (b/create-basis {:project "deps.edn"})))
 
 (def pom-data
-  [[:description "Clojure wrapper for libpetri: Coloured Time Petri Nets as data."]
+  [[:description "Coloured Time Petri Nets as data, for Clojure and ClojureScript."]
    [:url "https://github.com/robertluo/clj-petri"]
    [:licenses
     [:license
