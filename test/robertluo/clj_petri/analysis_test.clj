@@ -49,6 +49,26 @@
      (do ~@body)
      (println "SKIP: z3 not available;" (str *ns*))))
 
+;; Issue #1: an environment place feeding a transition alone makes an
+;; unbounded chain of state classes, deeper than a default thread stack.
+(def env-fed
+  (petri/compile-net
+   {:name        :ask
+    :terminals   [:done]
+    :places      {:answer {:environment true} :done {}}
+    :transitions {:take {:in [:answer] :out :done :action noop}}}))
+
+(deftest liveness-environment-test
+  (testing "an unbounded environment-fed chain returns inconclusive at the default budget"
+    (doseq [mode [:always-available [:bounded 1]]]
+      (is (= {:goal-live? false :complete? false :state-classes 100000}
+             (select-keys (sut/liveness env-fed {:environment-mode mode})
+                          [:goal-live? :complete? :state-classes]))
+          (str mode))))
+  (testing ":arrivals is rejected with a clear error"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not support :arrivals"
+                          (sut/liveness env-fed {:environment-mode [:arrivals 2]})))))
+
 (deftest verify-test
   (with-z3
     (testing "proven"

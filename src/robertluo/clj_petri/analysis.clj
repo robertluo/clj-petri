@@ -17,12 +17,13 @@
    - `:ignore` (default) standard semantics
    - `:always-available` the environment always provides tokens
    - `[:bounded n]` up to n tokens are available
-   - `[:arrivals max]`, `[:arrivals min max]` tokens arrive over time"
+   - `[:arrivals max]`, `[:arrivals min max]` tokens arrive over time
+     (`verify` only; `liveness` rejects it)"
   (:import
    [java.time Duration]
    [java.util OptionalInt]
    [org.libpetri.analysis EnvironmentAnalysisMode MarkingState MarkingState$Builder
-    TimePetriNetAnalyzer TimePetriNetAnalyzer$Builder
+    TimePetriNetAnalyzer
     TimePetriNetAnalyzer$LivenessResult]
    [org.libpetri.core EnvironmentPlace Place]
    [org.libpetri.smt SmtProperty SmtVerificationResult SmtVerificationResult$Verdict$Proven
@@ -76,6 +77,32 @@
 
 ;;; Liveness
 
+(def ^:private default-max-classes 100000)
+
+(defn- run-with-stack
+  "Calls `f` on a fresh platform thread with a `stack-bytes` stack and
+  returns its result, rethrowing anything it throws. libpetri's SCC search
+  recurses once per state class, which a default-sized stack cannot hold
+  for a long chain of classes."
+  [stack-bytes f]
+  (let [result (promise)
+        t      (Thread. nil
+                        (fn []
+                          (deliver result
+                                   (try [:ok (f)]
+                                        (catch Throwable e [:error e]))))
+                        "clj-petri-liveness"
+                        (long stack-bytes))]
+    (.start t)
+    (let [[tag v] @result]
+      (if (= tag :ok) v (throw v)))))
+
+(defn- stack-bytes
+  "Stack for analysing up to `max-classes` state classes: about 80 bytes a
+  class is used, so 1 KiB leaves ample headroom."
+  [max-classes]
+  (max (* 64 1024 1024) (* 1024 (long max-classes))))
+
 (defn liveness
   "Analyses liveness of a compiled net from an initial marking.
 
@@ -84,7 +111,11 @@
    - `:goals`            place keywords to reach (default the net's
                          `:terminals`; at least one is required)
    - `:max-classes`      state class budget (default 100000)
-   - `:environment-mode` see the namespace doc
+   - `:environment-mode` see the namespace doc; `[:arrivals ...]` is not
+                         supported here
+
+  The analysis runs on its own thread, with a stack sized for
+  `:max-classes`.
 
   Returns:
    - `:goal-live?`    from every reachable state a goal can still be reached
@@ -97,17 +128,27 @@
   ([compiled] (liveness compiled {}))
   ([compiled {:keys [marking goals max-classes environment-mode]
               :or   {environment-mode :ignore}}]
-   (let [goals (or goals (get-in compiled [:data :terminals]))
-         _     (when (empty? goals)
-                 (throw (ex-info "liveness needs :goals, or :terminals in the net" {})))
-         ^TimePetriNetAnalyzer$Builder b
-         (cond-> (TimePetriNetAnalyzer/forNet (:net compiled))
-           true        (.initialMarking (->marking-state compiled marking))
-           true        (.goalPlaces (places-array compiled goals))
-           true        (.environmentPlaces (env-places compiled))
-           true        (.environmentMode (->env-mode environment-mode))
-           max-classes (.maxClasses (int max-classes)))
-         ^TimePetriNetAnalyzer$LivenessResult r (.analyze (.build b))]
+   (let [goals       (or goals (get-in compiled [:data :terminals]))
+         max-classes (or max-classes default-max-classes)
+         _           (when (empty? goals)
+                       (throw (ex-info "liveness needs :goals, or :terminals in the net" {})))
+         _           (when (and (vector? environment-mode)
+                                (= :arrivals (first environment-mode)))
+                       (throw (ex-info "liveness does not support :arrivals environment mode; use verify, or :bounded"
+                                       {:environment-mode environment-mode})))
+         analyzer    (-> (TimePetriNetAnalyzer/forNet (:net compiled))
+                         (.initialMarking (->marking-state compiled marking))
+                         (.goalPlaces (places-array compiled goals))
+                         (.environmentPlaces (env-places compiled))
+                         (.environmentMode (->env-mode environment-mode))
+                         (.maxClasses (int max-classes))
+                         (.build))
+         ^TimePetriNetAnalyzer$LivenessResult r
+         (try
+           (run-with-stack (stack-bytes max-classes) #(.analyze analyzer))
+           (catch StackOverflowError e
+             (throw (ex-info "liveness ran out of stack; lower :max-classes"
+                             {:max-classes max-classes} e))))]
      {:goal-live?    (.isGoalLive r)
       :l4-live?      (.isL4Live r)
       :complete?     (.isComplete r)
