@@ -2,22 +2,28 @@
 
 ## Purpose
 
-Let Clojure users describe Coloured Time Petri Nets as plain data, run them
-with ordinary Clojure functions as transition actions, and get Clojure data
-back. [libpetri](https://github.com/debe/libpetri) stays the engine; clj-petri
-only translates between Clojure and Java.
+Let Clojure and ClojureScript users describe Coloured Time Petri Nets as
+plain data, run them with ordinary functions as transition actions, get data
+back, and analyse them. M1-M5 built this as a wrapper over
+[libpetri](https://github.com/debe/libpetri); from M6 on clj-petri is its own
+engine, following libpetri's specification and tested against libpetri
+itself. See *Pure Clojure engine* below; where the sections in between still
+describe the wrapper, that section wins.
 
 ## Design principles
 
-1. **Data first.** A net is a map; places and transitions are keywords. One
-   function compiles the map into a `org.libpetri.core.PetriNet`.
+1. **Data first.** A net is a map; places and transitions are keywords.
+   Compiling it checks it and normalises it into data.
 2. **Functions as actions.** An action is `(fn [inputs] outputs)`: `inputs`
    maps input place → value (a vector when the arc takes several tokens),
-   `outputs` maps output place → value or values. Returning a
-   `CompletableFuture` makes the action async.
-3. **Data out.** Markings come back as `{place [values…]}`, events as maps.
-4. **Thin, with an escape hatch.** The underlying Java objects are always
-   reachable; no engine logic is reimplemented.
+   `outputs` maps output place → value or values. Answering a channel, a
+   `CompletionStage` or a `js/Promise` makes the action async.
+3. **Data out.** Markings come back as `{place [values…]}`, events and
+   analysis results as maps.
+4. **libpetri's semantics, our own engine.** The behaviour is libpetri's
+   specification; the code is not a port. Differential tests hold the two
+   to the same answers, and where libpetri is wrong we say so and differ.
+5. **Both hosts.** Everything but JVM-only tests is `.cljc`.
 
 ## Net data
 
@@ -159,3 +165,47 @@ doclet, ClojureScript.
 | First release | M1 + M2 |
 | Validation | malli |
 | Composition | Data transformations, not libpetri's subnet objects |
+
+## Pure Clojure engine (branch `pure-clojure`)
+
+clj-petri stops wrapping libpetri and becomes its own engine, written in
+`.cljc` for Clojure and ClojureScript. libpetri's specification stays the
+reference for the semantics, distilled in
+[libpetri-runtime-semantics.md](libpetri-runtime-semantics.md) and
+[libpetri-analysis-semantics.md](libpetri-analysis-semantics.md), and
+libpetri itself becomes a test-only oracle (the `:oracle` alias, JDK 25):
+differential tests run the same nets through both and compare.
+
+Graph algorithms come from `io.github.robertluo/digraph`, shared with
+`robertluo/state-graph`.
+
+| # | Scope | Status |
+|---|---|---|
+| **M6 Runtime** | Net compilation with libpetri's structural rules; a pure executor (`engine`) driven on core.async (`runtime`); actions answering values, channels, `CompletionStage` or `js/Promise`; events as data; own DOT export; compose as `.cljc` | done |
+| **M7 Untimed analysis** | Reachability graph, liveness and property verification on token counts; environment modes; coverability for unbounded nets | done |
+| **M8 Timed analysis** | State class graph (DBM firing domains) for timed liveness | done |
+
+Differences from the libpetri wrapper:
+
+- Actions are Clojure functions only; `org.libpetri.core.TransitionAction`
+  objects are gone.
+- `inject!` returns a core.async promise channel of true/false instead of a
+  `CompletableFuture`.
+- Action outputs must match one branch of the output spec, and may only
+  name output places, as libpetri validates them (IO-015).
+- `compile-net` reports structural errors as data (`[{:transition
+  :error}]`), not libpetri exceptions.
+- Transitions are ordered by name for tie-breaks, since a map keeps no
+  declaration order.
+- `dot` options: `:direction`, `:intervals?`, `:priority?`, `:clusters?`.
+- `verify` needs no Z3: it enumerates reachable markings (`:method
+  :state-space`), and for `:mutual-exclusion`, `:place-bound` and
+  `:unreachable` on monotone nets too large to enumerate it falls back to
+  Karp-Miller coverability (`:method :coverability`). Results are data
+  (`:verdict`, `:method`, `:counterexample`, `:reason`, `:states`), with no
+  libpetri report or result object.
+- `liveness` returns the same keys minus `:report` and `:result`, plus
+  `:unbounded` (places that grow without bound, when the graph is
+  incomplete and the net monotone) and `:note`.
+- New: `coverability`, and `split-in-flight` / `analysis-net`, the net as
+  analysis sees it.

@@ -7,22 +7,17 @@
   instances into a host net, and `fuse` merges several places into one. The
   results are net data, so they are validated and compiled like any other.
 
-  Prefixed keywords become libpetri names like \"w1/in\", libpetri's own
-  convention for subnet instances, so `robertluo.clj-petri/dot` draws each
-  instance as a cluster.
+  `robertluo.clj-petri/dot` draws the places and transitions of each
+  instance, which share a keyword namespace, as a cluster.
 
   A subnet's `:terminals` are not carried into instances: reaching one would
   stop the whole host net.
 
-  Function actions keep working after renaming: they are wrapped so they
-  still see and write the place keywords they were written against. Actions
-  given as `org.libpetri.core.TransitionAction` objects are carried over
-  unchanged and must not depend on place identity."
+  Actions keep working after renaming: they are wrapped so they still see
+  and write the place keywords they were written against."
   (:require
-   [robertluo.clj-petri.schema :as schema])
-  (:import
-   [java.util.concurrent CompletionStage]
-   [java.util.function Function]))
+   [robertluo.clj-petri.async :as async]
+   [robertluo.clj-petri.schema :as schema]))
 
 (defn- prefixed
   "`k` under `prefix`: `:in` -> `:w1/in`; nested, `:w1/in` -> `:outer.w1/in`."
@@ -52,11 +47,7 @@
         forward   (fn [outputs]
                     (if (map? outputs) (update-keys outputs f) outputs))]
     (fn [inputs]
-      (let [result (action (update-keys inputs #(get back % %)))]
-        (if (instance? CompletionStage result)
-          (.thenApply ^CompletionStage result
-                      (reify Function (apply [_ outputs] (forward outputs))))
-          (forward result))))))
+      (async/then (action (update-keys inputs #(get back % %))) forward))))
 
 (defn- rename-transition [f t]
   (cond-> t
