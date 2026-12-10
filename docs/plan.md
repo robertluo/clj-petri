@@ -176,7 +176,7 @@ Graph algorithms come from `io.github.robertluo/digraph`, shared with
 | # | Scope | Status |
 |---|---|---|
 | **M6 Runtime** | Net compilation with libpetri's structural rules; a pure executor (`engine`) driven on core.async (`runtime`); actions answering values, channels, `CompletionStage` or `js/Promise`; events as data; own DOT export; compose as `.cljc` | done |
-| **M7 Untimed analysis** | Reachability graph, liveness and property verification on token counts; environment modes; coverability for unbounded nets | |
+| **M7 Untimed analysis** | Reachability graph, liveness and property verification on token counts; environment modes; coverability for unbounded nets | done |
 | **M8 Timed analysis** | State class graph (DBM firing domains) for timed liveness | |
 
 Differences from the libpetri wrapper:
@@ -192,3 +192,14 @@ Differences from the libpetri wrapper:
 - Transitions are ordered by name for tie-breaks, since a map keeps no
   declaration order.
 - `dot` options: `:direction`, `:intervals?`, `:priority?`, `:clusters?`.
+- `verify` needs no Z3: it enumerates reachable markings (`:method
+  :state-space`), and for `:mutual-exclusion`, `:place-bound` and
+  `:unreachable` on monotone nets too large to enumerate it falls back to
+  Karp-Miller coverability (`:method :coverability`). Results are data
+  (`:verdict`, `:method`, `:counterexample`, `:reason`, `:states`), with no
+  libpetri report or result object.
+- `liveness` returns the same keys minus `:report` and `:result`, plus
+  `:unbounded` (places that grow without bound, when the graph is
+  incomplete and the net monotone) and `:note`.
+- New: `coverability`, and `split-in-flight` / `analysis-net`, the net as
+  analysis sees it.

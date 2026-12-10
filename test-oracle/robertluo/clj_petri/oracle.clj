@@ -13,6 +13,9 @@
     PetriNet PetriNet$Builder Place Timing Token Transition Transition$Builder TransitionAction
     TransitionContext]
    [org.libpetri.event EventStore NetEvent]
+   [org.libpetri.smt SmtProperty SmtVerificationResult SmtVerificationResult$Verdict$Proven
+    SmtVerificationResult$Verdict$Violated SmtVerifier]
+   [java.util OptionalInt]
    [org.libpetri.runtime BitmapNetExecutor Marking]))
 
 (set! *warn-on-reflection* true)
@@ -189,3 +192,43 @@
                          [(names n) (mapv #(.value ^Token %) tokens)]))
      :reason  (keyword (clojure.string/lower-case (.name (.terminationReason exec))))
      :events  (vec (remove (comp #{:log-message} first) (map ->event (.events store))))}))
+
+;;; Verification
+
+(defn- ->property ^SmtProperty [places property]
+  (let [[tag & args] (if (keyword? property) [property] property)
+        p places]
+    (case tag
+      :deadlock-free      (SmtProperty/deadlockFree)
+      :terminates-at-sink (SmtProperty/terminatesAtSink)
+      :mutual-exclusion   (let [[a b] args] (SmtProperty/mutualExclusion (p a) (p b)))
+      :place-bound        (let [[a n] args] (SmtProperty/placeBound (p a) (int n)))
+      :unreachable        (SmtProperty/unreachable (set (map p args)))
+      :quiescent-count    (let [[ks lo hi] args]
+                            (SmtProperty/quiescentCount
+                             ^java.util.Collection (mapv p ks) (int lo)
+                             (if hi (OptionalInt/of (int hi)) (OptionalInt/empty)))))))
+
+(defn verify
+  "libpetri's verdict on `property` for net data, as `{:verdict :route
+  :transitions :markings}`; the counterexample only when violated."
+  [net-data property {:keys [marking sinks]}]
+  (let [{:keys [net places]} (build net-data)
+        names (into {} (map (fn [[k ^Place p]] [(.name p) k])) places)
+        sinks (or sinks (:terminals net-data))
+        ^SmtVerifier v (cond-> (-> (SmtVerifier/forNet ^PetriNet net)
+                                   (.initialMarking (->marking places marking))
+                                   (.property (->property places property)))
+                         (seq sinks) (.sinkPlaces ^Place/1 (into-array Place (map places sinks))))
+        ^SmtVerificationResult r (.verify v)
+        verdict (.verdict r)]
+    (cond-> {:verdict (condp instance? verdict
+                        SmtVerificationResult$Verdict$Proven   :proven
+                        SmtVerificationResult$Verdict$Violated :violated
+                        :unknown)
+             :route   (str (.route r))}
+      (instance? SmtVerificationResult$Verdict$Violated verdict)
+      (assoc :transitions (mapv keyword (.counterexampleTransitions r))
+             :markings (mapv (fn [^MarkingState m]
+                               (into {} (for [[^Place p n] (.asMap m)] [(get names (.name p) (keyword (.name p))) n])))
+                             (.counterexampleTrace r))))))
