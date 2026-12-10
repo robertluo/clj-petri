@@ -68,6 +68,7 @@
    [:map {:closed true}
     [:schema {:optional true}
      [:fn {:error/message "should be a valid malli schema"} malli-schema?]]
+    [:environment {:optional true} :boolean]
     [:doc {:optional true} :string]]
 
    ::in-arc
@@ -104,8 +105,8 @@
     [:timing {:optional true} ::timing]
     [:priority {:optional true} :int]
     [:action {:optional true}
-     [:fn {:error/message "should be an org.libpetri.core.TransitionAction"}
-      #(instance? TransitionAction %)]]
+     [:fn {:error/message "should be a function or an org.libpetri.core.TransitionAction"}
+      #(or (fn? %) (instance? TransitionAction %))]]
     [:doc {:optional true} :string]]
 
    ::net
@@ -123,7 +124,18 @@
   "Schema of net data."
   (m/schema [:schema {:registry registry} ::net]))
 
+(def Marking
+  "Schema of marking data: place keyword -> token values."
+  (m/schema [:map-of :keyword [:sequential any?]]))
+
 (def ^:private explainer (m/explainer Net))
+(def ^:private marking-explainer (m/explainer Marking))
+
+(defn explain-marking
+  "Returns nil when `marking` is valid marking data, otherwise a malli
+  explanation."
+  [marking]
+  (marking-explainer marking))
 
 (defn explain
   "Returns nil when `net` is valid net data, otherwise a malli explanation."
@@ -134,3 +146,21 @@
   "Human-readable form of an explanation returned by `explain`."
   [explanation]
   (me/humanize explanation))
+
+(defn value-checker
+  "Returns `(fn [place-key values])` that throws `ex-info` when any of
+  `values` fails the malli `:schema` of that place in `places` (the net
+  data's `:places`). Places without a schema accept anything."
+  [places]
+  (let [explainers (into {}
+                         (keep (fn [[k {:keys [schema]}]]
+                                 (when schema [k (m/explainer schema)])))
+                         places)]
+    (fn [k values]
+      (when-let [explain (explainers k)]
+        (doseq [v values]
+          (when-let [explanation (explain v)]
+            (throw (ex-info (str "Invalid token value for place " k)
+                            {:place  k
+                             :value  v
+                             :errors (me/humanize explanation)}))))))))

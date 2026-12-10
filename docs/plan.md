@@ -45,6 +45,8 @@ only translates between Clojure and Java.
   defaults.
 - Every place a transition refers to must be declared; the net schema reports
   undeclared references.
+- `:environment true` makes a place accept values injected from outside
+  while the net runs.
 - The Java `Place` is always typed `Object`. Token values may be any Clojure
   value. An optional malli `:schema` is checked where values enter the net:
   the initial marking, environment injection and action outputs.
@@ -58,12 +60,37 @@ only translates between Clojure and Java.
 | `:read` / `:inhibit` / `:reset` | Read, inhibitor and reset arcs | `Arc$Read/Inhibitor/Reset` |
 | `:timing` | `:immediate`, `[:delayed ms]`, `[:deadline ms]`, `[:window a b]`, `[:exact ms]`, `:unconstrained` | `Timing` |
 | `:priority` | Integer | `Transition$Builder.priority` |
-| `:action` | `(fn [inputs] outputs)` (M2); until then an `org.libpetri.core.TransitionAction` | `TransitionAction` |
+| `:action` | `(fn [inputs] outputs)`, or an `org.libpetri.core.TransitionAction` | `TransitionAction` |
 
 libpetri also checks output specs when it builds a transition: for example,
 `:forward` is only allowed inside a `:timeout`, and a `:timeout` cannot contain
 an `:xor`. Those errors come straight from libpetri (codes like `IO-013`); the
 malli schema only checks shape and place references.
+
+### Actions
+
+- `inputs` maps place → value for one-token arcs, place → vector of values for
+  `:exactly`, `:at-least` and `:all` arcs; read arcs are included with their
+  first value.
+- `outputs` maps place → value, one token each; `(tokens [a b])` puts several
+  tokens in one place, and `nil` means no outputs. All outputs are checked
+  before any is written.
+- An action may return a `CompletionStage` of `outputs`. libpetri calls
+  actions on its orchestrator thread, so slow work must be async.
+- A transition with outputs must have an action (libpetri CORE-043).
+- A failing action loses the tokens it consumed; the failure is reported in
+  the run result's `:errors`, not thrown.
+
+## Running
+
+- `(run compiled marking opts)` blocks and returns
+  `{:marking :reason :complete? :errors}`; `:timeout` returns a partial
+  result with `:timed-out? true`. Only `:complete? true` means the marking is
+  final.
+- `(start compiled marking)` returns a derefable execution for nets with
+  environment places, used with `inject!`, `snapshot`, `drain!` and `close!`.
+- Closing an idle net reports `:quiescent`, not `:closed`: nothing was cut
+  short (libpetri EXEC-041).
 
 ## Milestones
 
