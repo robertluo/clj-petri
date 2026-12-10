@@ -2,9 +2,8 @@
  :deps  {org.clojure/clojure    {:mvn/version "1.12.8"}
          org.clojure/core.async {:mvn/version "1.9.865"}
          metosin/malli          {:mvn/version "0.20.4"}
-         ;; Graph algorithms shared with robertluo/state-graph. A sibling
-         ;; checkout until it is published.
-         io.github.robertluo/digraph {:local/root "../digraph"}}
+         ;; Graph algorithms shared with robertluo/state-graph.
+         io.github.robertluo/digraph {:git/sha "519592431bce1f985e3f53ac5354f8b8fabc1bdc"}}
  :aliases
  {;; libpetri is the oracle of the differential tests, and nothing else: it
   ;; needs JDK 25, the library itself does not.
