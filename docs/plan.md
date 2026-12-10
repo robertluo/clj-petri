@@ -1,0 +1,86 @@
+# clj-petri plan
+
+## Purpose
+
+Let Clojure users describe Coloured Time Petri Nets as plain data, run them
+with ordinary Clojure functions as transition actions, and get Clojure data
+back. [libpetri](https://github.com/debe/libpetri) stays the engine; clj-petri
+only translates between Clojure and Java.
+
+## Design principles
+
+1. **Data first.** A net is a map; places and transitions are keywords. One
+   function compiles the map into a `org.libpetri.core.PetriNet`.
+2. **Functions as actions.** An action is `(fn [inputs] outputs)`: `inputs`
+   maps input place → value (a vector when the arc takes several tokens),
+   `outputs` maps output place → value or values. Returning a
+   `CompletableFuture` makes the action async.
+3. **Data out.** Markings come back as `{place [values…]}`, events as maps.
+4. **Thin, with an escape hatch.** The underlying Java objects are always
+   reachable; no engine logic is reimplemented.
+
+## Net data
+
+```clojure
+{:name :order-flow
+ :places {:order     {:schema [:map [:id :uuid] [:total pos-int?]]
+                      :doc "Incoming order"}
+          :paid      {:schema [:map [:id :uuid]]}
+          :shipped   {}
+          :cancelled {}}
+ :transitions
+ {:pay  {:in     [:order]
+         :out    [:xor :paid :cancelled]
+         :timing [:window 0 5000]
+         :action (fn [{:keys [order]}] {:paid order})}
+  :ship {:in      [:paid]
+         :out     :shipped
+         :inhibit [:cancelled]}}
+ :terminals [:shipped :cancelled]}
+```
+
+### Places
+
+- Declared as a map: place keyword → place spec. An empty spec means all
+  defaults.
+- Every place a transition refers to must be declared; the net schema reports
+  undeclared references.
+- The Java `Place` is always typed `Object`. Token values may be any Clojure
+  value. An optional malli `:schema` is checked where values enter the net:
+  the initial marking, environment injection and action outputs.
+
+### Transitions
+
+| Key | Meaning | libpetri |
+|---|---|---|
+| `:in` | Vector of input arcs: `:p` (one token), `[:exactly n :p]`, `[:at-least n :p]`, `[:all :p]` | `Arc$In$*` |
+| `:out` | One output spec: `:p`, `[:and spec…]`, `[:xor spec…]`, `[:timeout ms spec]`, `[:forward :from :to]` | `Arc$Out$*` |
+| `:read` / `:inhibit` / `:reset` | Read, inhibitor and reset arcs | `Arc$Read/Inhibitor/Reset` |
+| `:timing` | `:immediate`, `[:delayed ms]`, `[:deadline ms]`, `[:window a b]`, `[:exact ms]`, `:unconstrained` | `Timing` |
+| `:priority` | Integer | `Transition$Builder.priority` |
+| `:action` | `(fn [inputs] outputs)` | `TransitionAction` |
+
+## Milestones
+
+| # | Scope | libpetri APIs |
+|---|---|---|
+| **M1 Model** | Net data → `PetriNet`; all arc kinds, timing, priority; malli schema for net data | `core.*`, `Timing` |
+| **M2 Run** | Run with an initial marking, function actions, environment injection, sync and async runs, marking as data | `BitmapNetExecutor`, `TransitionAction`, `EnvironmentPlace`, `Marking` |
+| **M3 Observe** | Events as data; DOT export | `event.*`, `DotExporter` |
+| **M4 Analyse** | Timed liveness analysis; SMT verification (optional, needs native Z3) | `TimePetriNetAnalyzer`, `SmtVerifier` |
+| **M5 Compose & ship** | Subnets, fusion, docs, Clojars release | `Subnet*`, `FusionSet` |
+
+First release: **M1 + M2**.
+
+Out of scope for now: libpetri's debug protocol and session archives, the
+doclet, ClojureScript.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Net authoring | Data maps, with small helper functions that build data |
+| Places | Declared as maps; Java type `Object`; optional malli `:schema` |
+| Action signature | `(fn [inputs] outputs)` |
+| First release | M1 + M2 |
+| Validation | malli |
