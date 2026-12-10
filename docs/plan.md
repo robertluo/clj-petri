@@ -101,6 +101,17 @@ malli schema only checks shape and place references.
 - `(dot compiled opts)` returns Graphviz DOT source; rendering is left to the
   caller.
 
+## Analysis
+
+`robertluo.clj-petri.analysis`, a separate namespace:
+
+- `(liveness compiled opts)`: timed state-class liveness toward goal places
+  (default: the net's terminals).
+- `(verify compiled property opts)`: Z3-backed safety proofs with
+  counterexamples in net terms. Z3 is an external binary: the dev shell
+  provides it, library users install it themselves.
+- Both take token counts; a run-style marking of value vectors counts too.
+
 ## Milestones
 
 | # | Scope | libpetri APIs |
