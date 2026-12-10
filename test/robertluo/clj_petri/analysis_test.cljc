@@ -154,3 +154,32 @@
         (is (= {:verdict :proven :method :state-space :states 3}
                (sut/verify sink [:place-bound :req 2] {:environment-mode [:bounded 2]})))
         (is (= :violated (:verdict (sut/verify sink [:place-bound :req 1] {:environment-mode [:bounded 2]}))))))))
+
+(deftest timed-liveness-test
+  (testing "a transition that must wait longer than its rival's deadline never fires"
+    (let [race (net/compile-net
+                {:name :race
+                 :places {:p {} :fast {} :slow {}}
+                 :transitions {:fast {:in [:p] :out :fast :timing [:window 0 5]}
+                               :slow {:in [:p] :out :slow :timing [:window 10 20]}}})]
+      (is (false? (:goal-live? (sut/liveness race {:marking {:p 1} :goals [:slow]}))))
+      (is (true? (:goal-live? (sut/liveness race {:marking {:p 1} :goals [:fast]}))))))
+  (testing "a clock with no deadline does not drift: the graph closes"
+    ;; libpetri stands in 100 years for no deadline; :imm's bound shrinks by
+    ;; 5ms each time :d fires first, and its graph never closes.
+    (let [drift (net/compile-net
+                 {:name :drift
+                  :places {:p {} :q {} :r {}}
+                  :transitions {:d   {:in [:p] :out :p :timing [:delayed 5]}
+                                :imm {:in [:q] :out :r}}})]
+      (is (= {:goal-live? true :l4-live? false :complete? true :state-classes 2 :sccs 2 :terminal-sccs 1}
+             (sut/liveness drift {:marking {:p 1 :q 1} :goals [:r]})))))
+  (testing "an exact transition and a deadline cycle"
+    (let [cyc (net/compile-net
+               {:name :cyc
+                :places {:a {} :b {}}
+                :transitions {:t {:in [:a] :out :b :timing [:window 1 3]}
+                              :u {:in [:b] :out :a :timing [:exact 2]}
+                              :v {:in [:a] :out :a :timing [:deadline 4]}}})]
+      (is (= {:goal-live? true :l4-live? true :complete? true :state-classes 2 :sccs 1 :terminal-sccs 1}
+             (sut/liveness cyc {:marking {:a 1} :goals [:b]}))))))

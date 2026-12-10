@@ -177,7 +177,7 @@ Graph algorithms come from `io.github.robertluo/digraph`, shared with
 |---|---|---|
 | **M6 Runtime** | Net compilation with libpetri's structural rules; a pure executor (`engine`) driven on core.async (`runtime`); actions answering values, channels, `CompletionStage` or `js/Promise`; events as data; own DOT export; compose as `.cljc` | done |
 | **M7 Untimed analysis** | Reachability graph, liveness and property verification on token counts; environment modes; coverability for unbounded nets | done |
-| **M8 Timed analysis** | State class graph (DBM firing domains) for timed liveness | |
+| **M8 Timed analysis** | State class graph (DBM firing domains) for timed liveness | done |
 
 Differences from the libpetri wrapper:
 

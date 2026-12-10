@@ -115,3 +115,53 @@
   (prop/for-all [c gen-verify-case]
                 (let [[theirs ours] (verdicts c)]
                   (= theirs ours))))
+
+;;; Timed liveness, against libpetri's state class graph
+
+(defn- random-timing [^Random r finite-only?]
+  (let [a (.nextInt r 4) b (+ a (.nextInt r 4))]
+    (case (.nextInt r (if finite-only? 3 5))
+      0 [:deadline (inc b)]
+      1 [:window a b]
+      2 [:exact a]
+      3 [:delayed a]
+      4 :immediate)))
+
+(defn- timed-case
+  "A random case with timing on every transition. `finite-only?` gives
+  every transition a finite latest bound and keeps the net clear of what
+  makes libpetri split transitions (terminals, inhibitors, resets, inputs
+  taking every token), so no unbounded clock ever exists."
+  [seed finite-only?]
+  (let [r (Random. (+ 7 seed))
+        c (random-case seed)
+        c (if finite-only?
+            (-> c
+                (update :data dissoc :terminals)
+                (update-in [:data :transitions] update-vals
+                           (fn [t] (-> t
+                                       (dissoc :inhibit :reset)
+                                       (update :in (fn [ins] (mapv #(if (and (vector? %) (#{:all :at-least} (first %)))
+                                                                      (peek %) %)
+                                                                   ins)))))))
+            c)]
+    (update-in c [:data :transitions] update-vals #(assoc % :timing (random-timing r finite-only?)))))
+
+(defn- gen-timed [finite-only?]
+  (gen/such-that (fn [{:keys [data]}] (empty? (net/structural-errors data)))
+                 (gen/fmap #(timed-case % finite-only?) gen/large-integer)
+                 100))
+
+(defspec timed-liveness-agrees-with-libpetri 200
+  (prop/for-all [c (gen-timed true)]
+                (= (theirs c) (ours c))))
+
+(defspec timed-liveness-closes-whenever-libpetri-does 200
+  ;; libpetri stands in 100 years for "no deadline", so a persistent clock's
+  ;; bound can drift down firing after firing and its graph never close
+  ;; where ours does; wherever libpetri does close, we agree.
+  (prop/for-all [c (gen-timed false)]
+                (let [t (theirs c) o (ours c)]
+                  (or (not (:complete? t))
+                      (= (select-keys t [:goal-live? :l4-live? :complete?])
+                         (select-keys o [:goal-live? :l4-live? :complete?]))))))

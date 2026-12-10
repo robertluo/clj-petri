@@ -358,6 +358,105 @@
         :unbounded (:unbounded cover)
         :nodes     (count (:nodes cover))}))))
 
+;;; The state class graph (Berthomieu-Diaz, VER-010, VER-011)
+;;
+;; A class is a marking, the transitions it enables (in name order), and a
+;; difference-bound matrix over their clocks: entry [i j] bounds
+;; theta_i - theta_j from above, index 0 being the reference clock, and
+;; theta_i the time from entering the class until transition i fires.
+;; Bounds are integer milliseconds, `net/inf` for none: unlike libpetri,
+;; which stands in a finite 100 years for none, so a persistent clock's
+;; bound never drifts down and a finite graph closes.
+
+(defn- canonical
+  "The tightest equivalent matrix (Floyd-Warshall)."
+  [d]
+  (let [n (count d)]
+    (reduce (fn [d k]
+              (reduce (fn [d i]
+                        (let [dik (get-in d [i k])]
+                          (if (= dik net/inf)
+                            d
+                            (reduce (fn [d j]
+                                      (let [v (+ dik (get-in d [k j]))]
+                                        (if (< v (get-in d [i j])) (assoc-in d [i j] v) d)))
+                                    d (range n)))))
+                      d (range n)))
+            d (range n))))
+
+(defn- empty-zone? [d]
+  (some #(neg? (get-in d [% %])) (range (count d))))
+
+(defn- let-time-pass
+  "Every clock's lower bound relaxed to 0, the differences kept."
+  [d]
+  (canonical (assoc d 0 (vec (repeat (count d) 0)))))
+
+(defn- zone
+  "The matrix of clocks with intervals `ivs` and no difference constraints."
+  [ivs]
+  (let [n (inc (count ivs))]
+    (vec (for [i (range n)]
+           (vec (for [j (range n)]
+                  (cond (= i j) 0
+                        (zero? i) (- (first (ivs (dec j))))
+                        (zero? j) (second (ivs (dec i)))
+                        :else     net/inf)))))))
+
+(defn- initial-class [anet m0 demand]
+  (let [ts (:transitions anet)
+        e  (filterv #(enabled? m0 (ts %) demand) (:order anet))]
+    {:marking m0 :clocks e :zone (let-time-pass (canonical (zone (mapv #(:interval (ts %)) e))))}))
+
+(defn- after-firing
+  "The firing domain after `t` (index `ti`) fires first in constrained
+  matrix `c`: persistent clocks keep what `c` says of them relative to `t`,
+  newly enabled ones start at their static interval."
+  [ts clocks c ti clocks' persistent]
+  (let [old (zipmap clocks (range 1 (inc (count clocks))))
+        idx (vec (cons nil clocks'))
+        n   (count idx)]
+    (-> (vec (for [i (range n)]
+               (vec (for [j (range n)]
+                      (let [a (idx i) b (idx j)
+                            pa (persistent a) pb (persistent b)]
+                        (cond
+                          (= i j)            0
+                          (and (zero? i) pb) (min 0 (get-in c [ti (old b)]))
+                          (zero? i)          (- (first (:interval (ts b))))
+                          (and (zero? j) pa) (get-in c [(old a) ti])
+                          (zero? j)          (second (:interval (ts a)))
+                          (and pa pb)        (get-in c [(old a) (old b)])
+                          :else              net/inf))))))
+        canonical
+        let-time-pass)))
+
+(defn- timed-successors
+  "`(fn [class] [edge ...])` over the state class graph of `anet`."
+  [anet mode]
+  (let [ts     (:transitions anet)
+        demand (fn [p n] (env-demand anet mode p n))
+        outs   (into {} (for [k (:order anet)] [k (outcomes (ts k))]))]
+    (fn [{:keys [marking clocks zone]}]
+      (for [[ti t] (map vector (range 1 (inc (count clocks))) clocks)
+            :let [c (canonical (reduce (fn [d j] (if (= j ti) d (update-in d [ti j] min 0)))
+                                       zone (range 1 (inc (count clocks)))))]
+            :when (not (empty-zone? c))
+            :let [tr     (ts t)
+                  m-int  (fire marking tr {:places {}} demand)]
+            [i o]  (map-indexed vector (outs t))
+            :let [m'         (fire marking tr o demand)
+                  enabled'   (filterv #(enabled? m' (ts %) demand) (:order anet))
+                  persistent (into #{} (filter #(and (not= % t) (enabled? m-int (ts %) demand))) enabled')
+                  persistent (into #{} (filter (set clocks)) persistent)]]
+        {:to         {:marking m' :clocks enabled'
+                      :zone    (after-firing ts clocks c ti enabled' persistent)}
+         :transition t
+         :branch     i}))))
+
+(defn- timed? [anet]
+  (some #(not= [0 net/inf] (:interval %)) (vals (:transitions anet))))
+
 ;;; Liveness
 
 (defn liveness
@@ -385,8 +484,12 @@
                       without bound
    - `:note`          why the in-flight split was not applied, if it was not
 
-  On a net whose transitions are all immediate this agrees with libpetri's
-  timed state class graph, whose classes are then exactly the markings."
+  On a net whose transitions are all immediate the graph is that of
+  reachable markings. Otherwise it is the state class graph
+  (Berthomieu-Diaz): a class is a marking with the firing domain of the
+  transitions it enables, and a transition fires only when it can fire
+  before every other enabled transition's latest time. Priorities play no
+  part, as in libpetri (VER-023)."
   ([compiled] (liveness compiled {}))
   ([compiled {:keys [marking goals max-classes environment-mode]
               :or   {max-classes 100000 environment-mode :ignore}}]
@@ -398,9 +501,15 @@
                                  {:environment-mode environment-mode})))
          anet  (analysis-net compiled)
          m0    (initial compiled marking)
-         graph (explore m0 (successors anet mode :state-class) max-classes)
+         timed (timed? anet)
+         graph (if timed
+                 (explore (initial-class anet m0 (fn [p n] (env-demand anet mode p n)))
+                          (timed-successors anet mode) max-classes)
+                 (explore m0 (successors anet mode :state-class) max-classes))
          adj   (adjacency graph)
-         goal? (fn [m] (some #(pos? (get m % 0)) goals))
+         goal? (fn [node]
+                 (let [m (if timed (:marking node) node)]
+                   (some #(pos? (get m % 0)) goals)))
          reach (g/reachable (g/transpose adj) (filter goal? (keys adj)))
          cs    (g/components adj)
          terms (g/terminal-components adj)
