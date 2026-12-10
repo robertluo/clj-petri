@@ -39,6 +39,12 @@ only translates between Clojure and Java.
  :terminals [:shipped :cancelled]}
 ```
 
+### Terminals
+
+`:terminals` are places where the run stops as soon as any of them holds a
+token (libpetri EXEC-042), not just goals. Analysis uses them as default goal
+and sink places.
+
 ### Places
 
 - Declared as a map: place keyword → place spec. An empty spec means all
@@ -112,6 +118,22 @@ malli schema only checks shape and place references.
   provides it, library users install it themselves.
 - Both take token counts; a run-style marking of value vectors counts too.
 
+## Composition
+
+`robertluo.clj-petri.compose` composes nets as data rather than wrapping
+libpetri's `SubnetDef`/`Instance`/`FusionSet` objects, so composed nets stay
+inspectable and validate like any other:
+
+- `instance` namespaces a subnet's places and transitions under a prefix
+  (`:in` -> `:w1/in`, nested `:outer.w1/in`) and binds port places to host
+  places. The libpetri name `"w1/in"` follows libpetri's own instance naming,
+  so DOT clusters instances.
+- `compose` merges instances into a host; `fuse` merges places.
+- Function actions are wrapped so they keep seeing their original place
+  keywords.
+- Not covered: libpetri's synchronous channels (transition merging) and
+  per-subnet verification.
+
 ## Milestones
 
 | # | Scope | libpetri APIs |
@@ -120,9 +142,9 @@ malli schema only checks shape and place references.
 | **M2 Run** | Run with an initial marking, function actions, environment injection, sync and async runs, marking as data | `BitmapNetExecutor`, `TransitionAction`, `EnvironmentPlace`, `Marking` |
 | **M3 Observe** | Events as data; DOT export | `event.*`, `DotExporter` |
 | **M4 Analyse** | Timed liveness analysis; SMT verification (optional, needs native Z3) | `TimePetriNetAnalyzer`, `SmtVerifier` |
-| **M5 Compose & ship** | Subnets, fusion, docs, Clojars release | `Subnet*`, `FusionSet` |
+| **M5 Compose & ship** | Composition as data, fusion, README, build/deploy tasks | (data level) |
 
-First release: **M1 + M2**.
+Status: M1-M5 done; MIT licensed. Clojars release not yet published.
 
 Out of scope for now: libpetri's debug protocol and session archives, the
 doclet, ClojureScript.
@@ -136,3 +158,4 @@ doclet, ClojureScript.
 | Action signature | `(fn [inputs] outputs)` |
 | First release | M1 + M2 |
 | Validation | malli |
+| Composition | Data transformations, not libpetri's subnet objects |
