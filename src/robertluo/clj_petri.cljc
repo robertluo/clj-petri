@@ -45,10 +45,13 @@
                [k (vec values)]))
         marking))
 
-(defn- check-actions!
-  "A transition with an output spec needs an action to produce its outputs
-  (libpetri's CORE-043)."
-  [{:keys [order transitions]}]
+(defn- check-net!
+  "Only a compiled net runs, and a transition with an output spec needs an
+  action to produce its outputs (libpetri's CORE-043)."
+  [{:keys [order transitions check!] :as net}]
+  (when-not check!
+    (throw (ex-info "Not a compiled net: pass the net data through compile-net first"
+                    {:net (:name net)})))
   (when-let [k (first (filter #(let [t (transitions %)] (and (:out t) (not (:action t)))) order))]
     (throw (ex-info (str "Transition " k " declares outputs but has no action to produce them")
                     {:transition k}))))
@@ -88,7 +91,7 @@
   waiting for `inject!`, until `drain!` or `close!`."
   ([net marking] (start net marking {}))
   ([net marking opts]
-   (check-actions! net)
+   (check-net! net)
    (let [execution (runtime/start net (initial-marking net marking) opts)]
      #?(:clj (map->Execution execution) :cljs execution))))
 
@@ -171,13 +174,14 @@
   Options: `:tolerance`, as in `start`."
   ([net marking] (initial net marking {}))
   ([net marking opts]
-   (check-actions! net)
+   (check-net! net)
    (stepper/initial net (initial-marking net marking) opts)))
 
 (defn step
   "Advances a run as far as it goes without another answer. Pure as long as
   the net's actions are: nothing waits and no clock is read.
 
+  `state` comes from `initial`, or is the `:state` of an earlier step.
   `answers` maps the ids of open requests, any of them, to `{:value answer}`
   or `{:error e}`; they are taken in id order. An id that is not open throws,
   and so does any other kind of answer. `now` is a clock reading in
@@ -193,18 +197,21 @@
    - `:errors`    every failed firing of the run so far, as in `start`
    - `:reason`    `:quiescent` or `:terminal` once the run has ended, else
                   absent. Requests still open then are dropped
-   - `:complete?` has the run ended?
+   - `:complete?` has the run ended? As in `run`, failed firings do not
+                  count against it: look at `:errors` too
    - `:wait-ms`   when present, step again after this many milliseconds even
                   if no answer has come
 
   The same net, marking, answers and clock readings give the same ids and
-  the same results, so a run can be rebuilt by replaying its answers.
+  equal results, but for the exceptions in `:errors`, which are made anew;
+  so a run can be rebuilt by replaying its answers.
 
   A request still open at the end of its `:timeout` expires at the first
   step from then on that does not answer it.
 
   Environment places take no injections here. A net that can go on firing
   for ever without a request or a delay never returns."
+  ([state] (step state {}))
   ([state answers] (step state answers nil))
   ([state answers now] (stepper/step state answers now)))
 

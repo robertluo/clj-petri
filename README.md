@@ -173,7 +173,7 @@ the net only says what to do: an action returns a request, whoever calls
                                        {:answer n}
                                        {:unclear text}))))}}}))
 
-(def asked (petri/step (petri/initial ask {:question ["2+2?"]}) {}))
+(def asked (petri/step (petri/initial ask {:question ["2+2?"]})))
 (:requests asked)
 ;; => [{:id 0 :transition :ask :request {:do :ask :text "2+2?"}}]
 
@@ -184,7 +184,8 @@ the net only says what to do: an action returns a request, whoever calls
 `(petri/request data then)` calls `then` with the answer to get the outputs;
 without `then` the answer is the outputs. An answer is `{:value v}` or
 `{:error e}`. Answer any of the open requests, in any order; an id that is
-not open, or no longer, throws.
+not open, or no longer, throws. As with `run`, a failed firing does not keep
+the run from completing: look at `:errors` before trusting `:complete?`.
 
 `step` is pure if the actions are, so a run can be rebuilt from its initial
 marking and its recorded answers: the same answers give the same ids. A net
@@ -217,7 +218,8 @@ a promise are for `start` and `run` only; mixing them fails the firing.
 ```
 
 Analysis counts tokens rather than looking at values, and lets an action
-write any branch of its output spec.
+write any branch of its output spec. It assumes that actions succeed: a
+failed firing loses its tokens, so `:proven` holds for runs without errors.
 
 - `liveness` asks whether a goal place (default: the net's `:terminals`)
   stays reachable from every reachable state, and whether every transition

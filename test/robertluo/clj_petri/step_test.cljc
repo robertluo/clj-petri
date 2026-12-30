@@ -74,6 +74,17 @@
       (is (= "An answer must be {:value answer} or {:error e}"
              (thrown #(petri/step state {0 answer})))))))
 
+(deftest wrong-argument-test
+  (testing "a step's whole result where its :state belongs"
+    (let [r (begin ask {:q ["x"]})]
+      (doseq [answers [{} {0 {:value "4"}}]]
+        (is (re-find #"^Not a state" (thrown #(petri/step r answers)))))
+      (is (re-find #"^Not a state" (thrown #(petri/step nil))))
+      (is (= (:requests r) (:requests (petri/step (:state r)))))))
+  (testing "net data that is not compiled"
+    (is (re-find #"^Not a compiled net" (thrown #(petri/initial ask {:q ["x"]}))))
+    (is (re-find #"^Not a compiled net" (thrown #(petri/start ask {:q ["x"]}))))))
+
 ;;; Several open requests
 
 (def workers

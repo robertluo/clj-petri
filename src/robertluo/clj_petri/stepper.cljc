@@ -99,6 +99,10 @@
 (defn step
   "See `robertluo.clj-petri/step`."
   [state answers now]
+  (when-not (and (map? state) (contains? state :timed?))
+    (throw (ex-info (str "Not a state: step takes what `initial` returns, or the :state of an "
+                         "earlier step's result")
+                    {:keys (when (map? state) (vec (keys state)))})))
   (when (and (:timed? state) (not (number? now)))
     (throw (ex-info "This net has timing: step needs a clock reading in milliseconds"
                     {:net (get-in state [:net :name]) :now now})))
