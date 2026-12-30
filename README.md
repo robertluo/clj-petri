@@ -106,7 +106,8 @@ exactly one branch of the output spec, and every value must fit its place's
 schema, or nothing is written.
 
 An action may answer later: with a core.async channel, a `CompletionStage`
-on the JVM, or a `js/Promise`. Actions run on the executor's own loop, so
+on the JVM, or a `js/Promise`; or it may leave the work to the caller, see
+[Stepping from outside](#stepping-from-outside). Actions run on the executor's own loop, so
 slow work should answer later rather than block. A transition with outputs
 needs an action. A failing action loses the tokens it consumed; the failure
 is reported in the result's `:errors`.
@@ -150,6 +151,49 @@ Nets with environment places keep running until drained or closed:
 false if the execution no longer takes injections. An execution's `:result`
 is a promise channel of the result; on the JVM the execution can also be
 dereferenced.
+
+## Stepping from outside
+
+`start` and `run` perform the actions themselves, in real time. With `step`
+the net only says what to do: an action returns a request, whoever calls
+`step` gets it done, and brings the answer in a later call.
+
+```clojure
+(def ask
+  (petri/compile-net
+   {:name        :ask
+    :places      {:question {} :answer {} :unclear {}}
+    :transitions {:ask {:in     [:question]
+                        :out    [:xor :answer :unclear]
+                        :action (fn [{:keys [question]}]
+                                  (petri/request
+                                   {:do :ask :text question}
+                                   (fn [text]
+                                     (if-let [n (parse-long text)]
+                                       {:answer n}
+                                       {:unclear text}))))}}}))
+
+(def asked (petri/step (petri/initial ask {:question ["2+2?"]}) {}))
+(:requests asked)
+;; => [{:id 0 :transition :ask :request {:do :ask :text "2+2?"}}]
+
+(dissoc (petri/step (:state asked) {0 {:value "4"}}) :state)
+;; => {:requests [] :marking {:answer [4]} :errors [] :complete? true :reason :quiescent}
+```
+
+`(petri/request data then)` calls `then` with the answer to get the outputs;
+without `then` the answer is the outputs. An answer is `{:value v}` or
+`{:error e}`. Answer any of the open requests, in any order; an id that is
+not open, or no longer, throws.
+
+`step` is pure if the actions are, so a run can be rebuilt from its initial
+marking and its recorded answers: the same answers give the same ids. A net
+with `:timing` or a `:timeout` also takes a clock reading,
+`(petri/step state answers now)`, and says in `:wait-ms` when to step again
+even without an answer.
+
+Requests are for `step` only, and actions that answer later with a channel or
+a promise are for `start` and `run` only; mixing them fails the firing.
 
 ## Observing
 

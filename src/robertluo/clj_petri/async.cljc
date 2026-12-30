@@ -6,13 +6,21 @@
      exception, or in ClojureScript a `js/Error`); a channel closed with
      nothing delivers nil;
    - on the JVM a `java.util.concurrent.CompletionStage`, in ClojureScript
-     a `js/Promise`."
+     a `js/Promise`;
+   - a `Request`: data for whoever steps the net to answer (see
+     `robertluo.clj-petri.stepper`)."
   (:require
    [clojure.core.async :as a]
    [clojure.core.async.impl.protocols :as ap])
   #?(:clj (:import
            [java.util.concurrent CompletionException CompletionStage ExecutionException]
            [java.util.function BiConsumer])))
+
+;; `data` says what to do; `then`, or nil, turns the answer into outputs.
+(defrecord Request [data then])
+
+(defn request? [x]
+  (instance? Request x))
 
 (defn error?
   "Is `x` an error a channel delivers in place of a value?"
@@ -56,13 +64,22 @@
 
 (defn then
   "`(f v)` of the value `x` delivers: at once when `x` is not deferred,
-  otherwise as a promise channel that delivers `(f v)`, or the error."
+  otherwise as a promise channel that delivers `(f v)`, or the error. Of a
+  request, the same request with `f` applied to the outputs it leads to."
   [x f]
-  (if (deferred? x)
+  (cond
+    (request? x)
+    (update x :then (fn [then]
+                      (fn [answer]
+                        (let [v (if then (then answer) answer)]
+                          (if (request? v) v (f v))))))
+
+    (deferred? x)
     (let [out (a/promise-chan)]
       (settle x
               (fn [v] (a/put! out (try (f v)
                                        (catch #?(:clj Throwable :cljs :default) e e))))
               (fn [e] (a/put! out e)))
       out)
-    (f x)))
+
+    :else (f x)))

@@ -11,6 +11,10 @@
               transition has a `:timeout`; the driver must later `complete`
               the firing
    - `:instant` `(fn [])`, the wall-clock time stamped on events
+   - `:step?`  true when `robertluo.clj-petri.stepper` drives. `:defer` is then
+              never called: an action may return a request, which is kept
+              with its firing in `:in-flight` until completed, and may not
+              return a deferred result
 
   One cycle, as in libpetri (EXEC-001):
 
@@ -115,6 +119,10 @@
   `[[place value] ...]` in output-spec order, or throws why they may not
   be deposited."
   [{:keys [places check!]} {:keys [key out branches outputs]} produced]
+  (when (async/request? produced)
+    (throw (ex-info (str "Transition " key " made a request where none can be answered: only an "
+                         "action itself may return one, and only in a net driven by `step`")
+                    {:transition key :request (:data produced)})))
   (when-not (or (nil? produced) (map? produced))
     (throw (ex-info "Action must return a map of place -> value, or nil"
                     {:transition key :returned produced})))
@@ -295,10 +303,34 @@
                     [place (if (= :one kind) (first (consumed place)) (consumed place))]))
          reads))
 
+(defn- start-stepped
+  "State after `firing` of transition `t` returned `result` in a net driven
+  by `step`. A request waits in `:in-flight`, with `:due`, the clock reading
+  its `:timeout` ends at, if it has one."
+  [state fx {:keys [key timeout]} {k :transition :as firing} result now]
+  (cond
+    (async/request? result)
+    (assoc-in state [:in-flight k]
+              (cond-> (assoc firing :request result)
+                timeout (assoc :due (+ now (:after timeout)))))
+
+    (async/deferred? result)
+    (finish state fx firing
+            {:error (ex-info (str "Transition " key " answers later, which `step` cannot wait for: "
+                                  "return a request instead")
+                             {:transition key})})
+
+    ;; As the real-time driver does: admitted by the next cycle.
+    timeout
+    (-> state (assoc-in [:in-flight k] firing) (complete firing {:value result}))
+
+    :else
+    (finish state fx firing {:value result})))
+
 (defn- start
   "Starts transition `k`, enabled on the pass-visible marking `visible`.
   Returns `[state visible]`."
-  [state fx k visible]
+  [state fx k visible now]
   (let [{:keys [net index]} state
         t        (get-in net [:transitions k])
         ;; Consume inputs, peek reads, then drain resets; all from the
@@ -343,6 +375,9 @@
        (async/error? result)
        (finish (update state :dirty conj k) fx firing {:error result})
 
+       (:step? fx)
+       (start-stepped state fx t firing result now)
+
        (or (:timeout t) (async/deferred? result))
        (do ((:defer fx) firing result)
            (assoc-in state [:in-flight k] firing))
@@ -359,7 +394,7 @@
         (or (empty? order) (:terminal? state)) state
         (and (contains? (:armed state) k)
              (net/enabled? visible (get-in state [:net :transitions k])))
-        (let [[state visible] (start state fx k visible)]
+        (let [[state visible] (start state fx k visible now)]
           (recur state visible more))
         ;; Dropped: it loses its clock, the marking is unchanged.
         :else (recur (update state :armed dissoc k) visible more)))))
