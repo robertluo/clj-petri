@@ -25,14 +25,16 @@
 
 (defn- ms [x] (if (= x net/inf) "∞" (str x)))
 
-(defn- transition-label [{:keys [key interval timing priority]} {:keys [intervals? priority?]}]
+(defn- transition-label [{:keys [key interval timing priority concurrency]} {:keys [intervals? priority?]}]
   (let [[e l] interval]
     (str/join "\\n"
               (cond-> [(subs (str key) 1)]
                 (and intervals? timing (not (#{:immediate :unconstrained} timing)))
                 (conj (str "[" (ms e) ", " (ms l) "]ms"))
                 (and priority? (not= 0 priority))
-                (conj (str "prio=" priority))))))
+                (conj (str "prio=" priority))
+                (< 1 concurrency)
+                (conj (str "max " concurrency " at once"))))))
 
 (defn- out-edges
   "`[place edge-label]` for every place output spec `spec` writes."

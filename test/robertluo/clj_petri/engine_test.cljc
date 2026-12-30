@@ -150,6 +150,13 @@
               :token-removed :transition-started :token-added :transition-completed]
              (map :type (:events run)))))))
 
+(deftest no-action-test
+  (testing "a transition without outputs needs no action: it only consumes"
+    (let [run (run-sync {:name :drop :places {:p {}} :transitions {:t {:in [:p]}}} {:p [1 2]})]
+      (is (= {} (engine/marking-snapshot run)))
+      (is (= [] (:errors run)))
+      (is (= [:t :t] (map first (started run)))))))
+
 ;;; Ending
 
 (deftest terminal-test

@@ -207,5 +207,9 @@ Differences from the libpetri wrapper:
 - `liveness` returns the same keys minus `:report` and `:result`, plus
   `:unbounded` (places that grow without bound, when the graph is
   incomplete and the net monotone) and `:note`.
+- New: `:concurrency n` on a transition, for several firings in flight at
+  once (k-server semantics for the action, still one clock per transition
+  for `:timing`). Analysis models it with a permit place. Nets that use it
+  are left out of the differential tests, as libpetri has no counterpart.
 - New: `coverability`, and `split-in-flight` / `analysis-net`, the net as
   analysis sees it.

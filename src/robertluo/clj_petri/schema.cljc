@@ -102,6 +102,7 @@
     [:reset {:optional true} [:vector ::place-ref]]
     [:timing {:optional true} ::timing]
     [:priority {:optional true} :int]
+    [:concurrency {:optional true} pos-int?]
     [:action {:optional true}
      [:fn {:error/message "should be a function"} fn?]]
     [:doc {:optional true} :string]]

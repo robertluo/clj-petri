@@ -17,6 +17,9 @@
   non-monotonically (a terminal place, or one with an inhibitor, reset, `:all`
   or `:at-least` arc) is split into a start and a completion step, as the
   executor fires it in two; and a terminal place inhibits every transition.
+  libpetri puts no limit on how many firings of a split transition overlap,
+  more than its executor allows. Where the net data gives a `:concurrency`,
+  that is the limit here.
 
   Environment places (`:environment true`) behave as `:environment-mode`
   says:
@@ -71,6 +74,7 @@
           p)))
 
 (defn- in-flight-place [k] (keyword (str "inflight:" (subs (str k) 1))))
+(defn- permit-place [k] (keyword (str "permit:" (subs (str k) 1))))
 (defn- completion-key [k] (keyword (str "complete:" (subs (str k) 1))))
 
 (defn- completion-out [spec]
@@ -96,7 +100,11 @@
   but depositing only into `:inflight:t`, and `:complete:t`, immediate,
   taking that token and depositing `t`'s outputs. Returns `[data note]`;
   when libpetri would refuse the split (a timeout forwarding more than one
-  token), the data is returned whole with the reason in `note`."
+  token), the data is returned whole with the reason in `note`.
+
+  A split transition with a `:concurrency` also takes a token from
+  `:permit:t`; `analysis-net` says how many there are and has the completion
+  give it back."
   [{:keys [transitions] :as data}]
   (let [tested (tested-places data)
         split  (filter (fn [[_ t]] (some tested (some-> (:out t) net/branches flatten)))
@@ -111,10 +119,13 @@
 
       :else
       [(reduce (fn [data [k t]]
-                 (let [place (in-flight-place k)]
+                 (let [place  (in-flight-place k)
+                       permit (when (:concurrency t) (permit-place k))]
                    (-> data
                        (assoc-in [:places place] {})
                        (assoc-in [:transitions k] (assoc t :out place))
+                       (cond-> permit (-> (assoc-in [:places permit] {})
+                                          (update-in [:transitions k :in] (fnil conj []) permit)))
                        (assoc-in [:transitions (completion-key k)]
                                  (cond-> {:in [place] :out (completion-out (:out t))}
                                    (:priority t) (assoc :priority (:priority t)))))))
@@ -133,15 +144,23 @@
 (defn analysis-net
   "The compiled net analysis explores for compiled net `compiled`: split for
   in-flight actions, terminals turned into inhibitors. `:source` maps each
-  transition back to the caller's; `:note` says why a split was refused."
+  transition back to the caller's; `:note` says why a split was refused;
+  `:permits` maps each permit place to the tokens it starts with."
   [compiled]
   (let [[data note] (split-in-flight (:data compiled))
         source      (into {} (for [k (keys (:transitions data))]
                                [k (or (some (fn [[orig]] (when (= k (completion-key orig)) orig))
                                             (:transitions (:data compiled)))
-                                      k)]))]
-    (assoc (net/compile-net (inhibit-terminals data))
+                                      k)]))
+        limited     (for [[k {:keys [concurrency]}] (:transitions (:data compiled))
+                          :when (contains? (:places data) (permit-place k))]
+                      [k concurrency])]
+    (assoc (reduce (fn [anet [k]]
+                     (assoc-in anet [:transitions (completion-key k) :gives-back] (permit-place k)))
+                   (net/compile-net (inhibit-terminals data))
+                   limited)
            :source source
+           :permits (into {} (for [[k n] limited] [(permit-place k) n]))
            :note note)))
 
 ;;; Outcomes: what a firing deposits (VER-001)
@@ -150,17 +169,19 @@
   "The outcomes of transition `t`: one per output branch, one token in each
   of its places, then the timeout outcome when it differs from every branch.
   Each is `{:places {p n}}`, plus `:forwards [[from to]]` for a timeout
-  forwarding inputs."
-  [{:keys [branches timeout in]}]
-  (let [base (if (seq branches) (mapv (fn [b] {:places (zipmap b (repeat 1))}) branches) [{:places {}}])]
-    (if-let [{:keys [places forwards]} timeout]
-      (let [arc-of  (into {} (map (juxt :place identity)) in)
-            static? (every? (fn [[from]] (#{:one :exactly} (:kind (arc-of from)))) forwards)
-            deposit (reduce (fn [m [from to]] (if-let [a (arc-of from)] (update m to (fnil + 0) (:n a)) m))
-                            (frequencies places) forwards)
-            outcome (if static? {:places deposit} {:places (frequencies places) :forwards forwards})]
-        (if (and static? (some #(= deposit (:places %)) base)) base (conj base outcome)))
-      base)))
+  forwarding inputs. Every outcome of a completion gives its permit back."
+  [{:keys [branches timeout in gives-back]}]
+  (let [permit (fn [os] (if gives-back (mapv #(assoc-in % [:places gives-back] 1) os) os))
+        base (if (seq branches) (mapv (fn [b] {:places (zipmap b (repeat 1))}) branches) [{:places {}}])]
+    (permit
+     (if-let [{:keys [places forwards]} timeout]
+       (let [arc-of  (into {} (map (juxt :place identity)) in)
+             static? (every? (fn [[from]] (#{:one :exactly} (:kind (arc-of from)))) forwards)
+             deposit (reduce (fn [m [from to]] (if-let [a (arc-of from)] (update m to (fnil + 0) (:n a)) m))
+                             (frequencies places) forwards)
+             outcome (if static? {:places deposit} {:places (frequencies places) :forwards forwards})]
+         (if (and static? (some #(= deposit (:places %)) base)) base (conj base outcome)))
+       base))))
 
 ;;; Environment models
 
@@ -349,7 +370,7 @@
   ([compiled {:keys [marking environment-mode max-nodes]
               :or   {environment-mode :ignore max-nodes 10000}}]
    (let [anet  (analysis-net compiled)
-         cover (coverability* anet (initial compiled marking) (mode-of environment-mode) :counter max-nodes)]
+         cover (coverability* anet (merge (initial compiled marking) (:permits anet)) (mode-of environment-mode) :counter max-nodes)]
      (if-not cover
        {:monotone? false}
        {:monotone? true
@@ -500,7 +521,7 @@
                  (throw (ex-info "liveness does not support :arrivals environment mode; use verify, or :bounded"
                                  {:environment-mode environment-mode})))
          anet  (analysis-net compiled)
-         m0    (initial compiled marking)
+         m0    (merge (initial compiled marking) (:permits anet))
          timed (timed? anet)
          graph (if timed
                  (explore (initial-class anet m0 (fn [p n] (env-demand anet mode p n)))
@@ -557,10 +578,11 @@
                                    (vals (:transitions anet))))
         terminal?  (fn [m] (some #(pos? (get m % 0)) (:terminals anet)))
         marked?    (fn [m p] (pos? (get m p 0)))
+        bare       (fn [m] (reduce dissoc m (keys (:permits anet))))
         [tag & args] (if (keyword? property) [property] property)]
     (case tag
-      :deadlock-free      (fn [m] (and (seq m) (quiescent? m) (not (terminal? m))
-                                       (some (fn [[p]] (not (sinks p))) m)))
+      :deadlock-free      (fn [m] (and (quiescent? m) (not (terminal? m))
+                                       (some (fn [[p]] (not (sinks p))) (bare m))))
       :terminates-at-sink (fn [m] (and (quiescent? m) (not-any? #(marked? m %) sinks)))
       :mutual-exclusion   (let [[a b] args] (fn [m] (and (marked? m a) (marked? m b))))
       :place-bound        (let [[p n] args] (fn [m] (> (get m p 0) n)))
@@ -570,9 +592,9 @@
                                          (let [sum (reduce + (map #(get m % 0) ps))]
                                            (or (and hi (> sum hi)) (< sum lo)))))))))
 
-(defn- counterexample [graph m0 target confirmed?]
+(defn- counterexample [{:keys [permits]} graph m0 target confirmed?]
   (let [steps (g/path graph m0 #{target})]
-    {:markings    (into [m0] (map :to) steps)
+    {:markings    (mapv #(reduce dissoc % (keys permits)) (cons m0 (map :to steps)))
      :transitions (mapv :transition steps)
      :confirmed?  confirmed?}))
 
@@ -632,6 +654,7 @@
 
        :else
        (let [anet     (analysis-net compiled)
+             m0       (merge m0 (:permits anet))
              sinks    (into (set (or sinks (:terminals compiled))) (:terminals compiled))
              bad?     (violates anet property mode sinks)
              graph    (explore m0 (successors anet mode :counter) max-states)
@@ -642,7 +665,7 @@
              ignored? (and (seq env) (= :ignore (first mode)))]
          (cond
            found
-           {:verdict :violated :counterexample (counterexample graph m0 found true) :states states}
+           {:verdict :violated :counterexample (counterexample anet graph m0 found true) :states states}
 
            (:complete? graph)
            (if ignored?
@@ -654,7 +677,7 @@
              (let [hit (first (filter bad? (map first (sort-by val (:nodes cover)))))]
                (cond
                  hit                       {:verdict :violated :method :coverability
-                                            :counterexample (counterexample cover m0 hit false)
+                                            :counterexample (counterexample anet cover m0 hit false)
                                             :states states}
                  (not (:complete? cover))  (assoc (unknown "the coverability graph exceeds :max-states") :states states)
                  ignored?                  (assoc (unknown "environment places under :ignore are never proven") :states states)

@@ -27,6 +27,8 @@
    - `:reapable?` true for `:deadline` and `:window` timing: such a
                   transition is disarmed, not fired, once it is too late
    - `:priority`  an integer, 0 by default; higher fires first
+   - `:concurrency` how many of its firings may be in flight at once, 1 by
+                  default
    - `:branches`  the output branches (see `branches`), each a set of places
    - `:outputs`   every place the output spec names, in the order it names
                   them: the order an outcome's tokens are deposited in
@@ -209,7 +211,7 @@
         :timeout    (let [[after child] args] [tag (->ms after) (->out child)])
         :forward    spec))))
 
-(defn- ->transition [k {:keys [in out read inhibit reset timing priority] :as t}]
+(defn- ->transition [k {:keys [in out read inhibit reset timing priority concurrency] :as t}]
   (let [out (some-> out ->out)]
     (assoc t
            :key       k
@@ -221,6 +223,7 @@
            :interval  (interval (or timing :immediate))
            :reapable? (reapable? timing)
            :priority  (or priority 0)
+           :concurrency (or concurrency 1)
            :branches  (if out (mapv set (branches out)) [])
            :outputs   (if out (vec (distinct (mapcat identity (branches out)))) [])
            :timeout   (some-> out timeout-of))))
