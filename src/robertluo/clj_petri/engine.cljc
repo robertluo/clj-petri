@@ -174,7 +174,7 @@
                  (emit fx :transition-failed {:transition transition
                                               :error-message (ex-message e)
                                               :error e})
-                 (update state :errors conj {:transition transition :error e}))]
+                 (update state :errors conj {:transition transition :id id :error e}))]
     (cond
       (:timeout outcome)
       (let [{:keys [places forwards]} (:timeout t)

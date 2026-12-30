@@ -40,7 +40,8 @@
         (testing "a failed firing makes room too"
           (let [r (petri/step (:state r) {0 {:error (ex-info "no" {})}})]
             (is (= [[2 :c] [3 :d]] (open r)))
-            (is (= [:work] (map :transition (:errors r))))))))
+            (testing "and is told from the others by its id"
+              (is (= [[:work 0]] (map (juxt :transition :id) (:errors r)))))))))
     (is (= [[0 :a]] (open (begin (work-net 5) {:job [:a]})))))
   (testing "a transition without inputs stops at n"
     (let [net (update-in (work-net 3) [:transitions :work] dissoc :in)]

@@ -111,7 +111,7 @@ on the JVM, or a `js/Promise`; or it may leave the work to the caller, see
 [Stepping from outside](#stepping-from-outside). Actions run on the executor's own loop, so
 slow work should answer later rather than block. A transition with outputs
 needs an action. A failing action loses the tokens it consumed; the failure
-is reported in the result's `:errors`.
+is reported in the result's `:errors`, as `{:transition :id :error}`.
 
 With `[:xor :done [:timeout 500 [:forward :job :retry]]]`, an action still
 running after 500 ms is abandoned, and the job it consumed is forwarded to
@@ -122,7 +122,9 @@ running after 500 ms is abandoned, and the job it consumed is forwarded to
 A transition works on one firing at a time: while an action that answers
 later is under way, the next token waits. With `:concurrency n` up to `n`
 firings are under way at once, each with its own `:timeout`. Their results
-land in the order they finish.
+land in the order they finish; sort them where the order matters. A
+transition does not tell its tokens apart: if two jobs must not overlap, such
+as two for the same worker, put them in one token.
 
 The transition still starts one firing at a time, and its clock starts afresh
 after each: with `[:delayed 100]`, three tokens start 100 ms apart.
@@ -152,10 +154,22 @@ the last jobs are still under way then.
 (:marking (petri/run fan-out {:batch [[1 2 3]]}))   ;; => {:report [14]}, after about 100 ms
 ```
 
-A failed firing leaves its `:pending` token behind, and the join never comes:
-have the action return a failure as a result instead. An empty batch has
-nothing to join, and needs a path of its own. Two batches at once would be
-joined together.
+A join that comes too early still ends the run, so check that it comes once.
+Analysis counts one token per output, so start from a marking that already
+holds the jobs:
+
+```clojure
+(require '[robertluo.clj-petri.analysis :as analysis])
+
+(analysis/verify fan-out [:place-bound :report 1] {:marking {:job 3 :pending 3}})
+;; => {:verdict :proven …}; :violated if :join waits for :job instead of :pending
+```
+
+`:pending` tokens only count: the one that goes away need not be that of the
+job that finished. A failed firing leaves one behind, and the join never
+comes: have the action return a failure as a result instead. An empty batch
+has nothing to join, and needs a path of its own. Two batches at once would
+be joined together.
 
 ## Running
 
