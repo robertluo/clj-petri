@@ -76,8 +76,9 @@
                   `:closed`
    - `:complete?` true for `:quiescent` and `:terminal`; otherwise the
                   marking is partial
-   - `:errors`    `[{:transition k :error e}]` for failed firings, whose
-                  consumed tokens are lost
+   - `:errors`    `[{:transition k :id id :error e}]` for failed firings,
+                  whose consumed tokens are lost; `:id` numbers the firings
+                  of the run from 0
    - `:events`    with `:events? true`, every event as data
 
   Options:
@@ -192,9 +193,12 @@
 
    - `:state`     what the next `step` takes
    - `:requests`  every open request, oldest first, as
-                  `{:id :transition :request}`, the last being its data
+                  `{:id :transition :request}`, the last being its data.
+                  Ids number every firing of the run, so those of requests
+                  may have gaps
    - `:marking`   the marking, place keyword -> token values
-   - `:errors`    every failed firing of the run so far, as in `start`
+   - `:errors`    every failed firing of the run so far, as in `start`;
+                  `:id` is that of the request, if it made one
    - `:reason`    `:quiescent` or `:terminal` once the run has ended, else
                   absent. Requests still open then are dropped
    - `:complete?` has the run ended? As in `run`, failed firings do not

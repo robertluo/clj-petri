@@ -81,6 +81,7 @@ declared.
 | `:read`, `:inhibit`, `:reset` | vectors of places |
 | `:timing` | `:immediate` (default), `[:delayed ms]`, `[:deadline ms]`, `[:exact ms]`, `[:window from to]` |
 | `:priority` | integer, higher first (default 0) |
+| `:concurrency` | how many firings may be under way at once (default 1), see [Working in parallel](#working-in-parallel) |
 | `:action` | `(fn [inputs] outputs)` |
 | `:doc` | description |
 
@@ -110,11 +111,65 @@ on the JVM, or a `js/Promise`; or it may leave the work to the caller, see
 [Stepping from outside](#stepping-from-outside). Actions run on the executor's own loop, so
 slow work should answer later rather than block. A transition with outputs
 needs an action. A failing action loses the tokens it consumed; the failure
-is reported in the result's `:errors`.
+is reported in the result's `:errors`, as `{:transition :id :error}`.
 
 With `[:xor :done [:timeout 500 [:forward :job :retry]]]`, an action still
 running after 500 ms is abandoned, and the job it consumed is forwarded to
 `:retry`.
+
+## Working in parallel
+
+A transition works on one firing at a time: while an action that answers
+later is under way, the next token waits. With `:concurrency n` up to `n`
+firings are under way at once, each with its own `:timeout`. Their results
+land in the order they finish; sort them where the order matters. A
+transition does not tell its tokens apart: if two jobs must not overlap, such
+as two for the same worker, put them in one token.
+
+The transition still starts one firing at a time, and its clock starts afresh
+after each: with `[:delayed 100]`, three tokens start 100 ms apart.
+
+To wait for all of them, give each job a `:pending` token that goes away only
+once its result is there. Waiting for `:job` to be empty is not enough, since
+the last jobs are still under way then.
+
+```clojure
+(require '[clojure.core.async :as a])
+
+(def fan-out
+  (petri/compile-net
+   {:name        :fan-out
+    :places      {:batch {} :job {} :pending {} :done {} :finished {} :report {}}
+    :transitions
+    {:split {:in [:batch] :out [:and :job :pending]
+             :action (fn [{:keys [batch]}]
+                       {:job (petri/tokens batch) :pending (petri/tokens batch)})}
+     :work  {:in [:job] :out [:and :done :finished] :concurrency 3
+             :action (fn [{:keys [job]}]
+                       (a/go (a/<! (a/timeout 100)) {:done (* job job) :finished job}))}
+     :count {:in [:finished :pending]}
+     :join  {:in [[:all :done]] :inhibit [:pending] :out :report
+             :action (fn [{:keys [done]}] {:report (reduce + done)})}}}))
+
+(:marking (petri/run fan-out {:batch [[1 2 3]]}))   ;; => {:report [14]}, after about 100 ms
+```
+
+A join that comes too early still ends the run, so check that it comes once.
+Analysis counts one token per output, so start from a marking that already
+holds the jobs:
+
+```clojure
+(require '[robertluo.clj-petri.analysis :as analysis])
+
+(analysis/verify fan-out [:place-bound :report 1] {:marking {:job 3 :pending 3}})
+;; => {:verdict :proven …}; :violated if :join waits for :job instead of :pending
+```
+
+`:pending` tokens only count: the one that goes away need not be that of the
+job that finished. A failed firing leaves one behind, and the join never
+comes: have the action return a failure as a result instead. An empty batch
+has nothing to join, and needs a path of its own. Two batches at once would
+be joined together.
 
 ## Running
 
@@ -269,6 +324,9 @@ draws as one cluster per instance. Actions keep using their own place names.
 - A transition with no deadline has a truly infinite latest time. libpetri
   stands in 100 years, which drifts down each time another transition fires
   first, so some finite state class graphs never close there.
+- `:concurrency` lets firings of one transition overlap. libpetri's executor
+  never does. Its analysis puts no limit on them, and nor does this one
+  unless the transition has a `:concurrency`, which may be 1.
 - Transitions are ordered by name where libpetri uses declaration order: a
   map keeps none.
 

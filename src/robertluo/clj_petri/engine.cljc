@@ -27,7 +27,13 @@
    6. the firing pass: start every ready transition, highest priority
       first, then the longest armed, then by name.
 
-  A marking maps places to vectors of token values, oldest first."
+  A transition is neither armed nor started while as many of its firings
+  are in flight as its `:concurrency` allows: one, as in libpetri, unless
+  the net says more. Below that it is armed again, with a fresh clock, at
+  the cycle after a firing started.
+
+  A marking maps places to vectors of token values, oldest first.
+  `:in-flight` maps the ids of firings to firings."
   (:refer-clojure :exclude [cycle])
   (:require
    [robertluo.clj-petri.async :as async]
@@ -86,6 +92,14 @@
   "The marking with empty places left out."
   [state]
   (into {} (filter (comp seq val)) (:marking state)))
+
+;;; In flight
+
+(defn- full?
+  "Are as many firings of transition `k` in flight as it may have?"
+  [{:keys [net in-flight]} k]
+  (>= (count (filter #(= k (:transition %)) (vals in-flight)))
+      (get-in net [:transitions k :concurrency])))
 
 ;;; Writes
 
@@ -150,17 +164,17 @@
 (defn- finish
   "Admits a finished firing: `outcome` is `{:value outputs}`, `{:error e}`
   or `{:timeout true}`."
-  [state fx {:keys [transition] :as firing} outcome]
+  [state fx {:keys [transition id] :as firing} outcome]
   (let [net    (:net state)
         t      (get-in net [:transitions transition])
         state  (-> state
-                   (update :in-flight dissoc transition)
+                   (update :in-flight dissoc id)
                    (update :dirty conj transition))
         failed (fn [state e]
                  (emit fx :transition-failed {:transition transition
                                               :error-message (ex-message e)
                                               :error e})
-                 (update state :errors conj {:transition transition :error e}))]
+                 (update state :errors conj {:transition transition :id id :error e}))]
     (cond
       (:timeout outcome)
       (let [{:keys [places forwards]} (:timeout t)
@@ -223,13 +237,13 @@
 ;;; Step 3: enablement update
 
 (defn- enablement-update [state fx now]
-  (let [{:keys [net marking dirty in-flight reaped restart]} state
+  (let [{:keys [net marking dirty reaped restart]} state
         state (reduce
                (fn [state k]
                  (let [armed?   (contains? (:armed state) k)
                        enabled? (net/enabled? marking (get-in net [:transitions k]))]
                    (cond
-                     (contains? in-flight k) state
+                     (full? state k) state
                      (and enabled? (not armed?) (not (reaped k)))
                      (do (emit fx :transition-enabled {:transition k})
                          (assoc-in state [:armed k] now))
@@ -280,8 +294,8 @@
 
 (defn ready
   "Transitions ready to start at `now`, in the order they start."
-  [{:keys [net armed in-flight rank fast-path?] :as state} now]
-  (let [ready (filter (fn [k] (and (not (contains? in-flight k))
+  [{:keys [net armed rank fast-path?] :as state} now]
+  (let [ready (filter (fn [k] (and (not (full? state k))
                                    (>= (elapsed state k now)
                                        (first (get-in net [:transitions k :interval])))))
                       (keys armed))]
@@ -307,10 +321,10 @@
   "State after `firing` of transition `t` returned `result` in a net driven
   by `step`. A request waits in `:in-flight`, with `:due`, the clock reading
   its `:timeout` ends at, if it has one."
-  [state fx {:keys [key timeout]} {k :transition :as firing} result now]
+  [state fx {:keys [key timeout]} {:keys [id] :as firing} result now]
   (cond
     (async/request? result)
-    (assoc-in state [:in-flight k]
+    (assoc-in state [:in-flight id]
               (cond-> (assoc firing :request result)
                 timeout (assoc :due (+ now (:after timeout)))))
 
@@ -322,7 +336,7 @@
 
     ;; As the real-time driver does: admitted by the next cycle.
     timeout
-    (-> state (assoc-in [:in-flight k] firing) (complete firing {:value result}))
+    (-> state (assoc-in [:in-flight id] firing) (complete firing {:value result}))
 
     :else
     (finish state fx firing {:value result})))
@@ -367,9 +381,11 @@
         state    (-> state
                      (update :next-id inc)
                      (update :armed dissoc k)
-                     (update :restart disj k))
+                     (update :restart disj k)
+                     ;; It may be able to start again beside this firing.
+                     (update :dirty conj k))
         _        (emit fx :transition-started {:transition k :consumed (mapv second removed)})
-        result   (try ((:action t) (inputs-map t consumed reads))
+        result   (try (when-let [action (:action t)] (action (inputs-map t consumed reads)))
                       (catch #?(:clj Exception :cljs :default) e e))]
     [(cond
        (async/error? result)
@@ -380,7 +396,7 @@
 
        (or (:timeout t) (async/deferred? result))
        (do ((:defer fx) firing result)
-           (assoc-in state [:in-flight k] firing))
+           (assoc-in state [:in-flight (:id firing)] firing))
 
        :else
        (finish state fx firing {:value result}))
